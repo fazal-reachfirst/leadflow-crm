@@ -1,7 +1,7 @@
 # Milestone 2 — Workspace Architecture and Implementation Plan
 
 - **Status:** Proposed, awaiting approval. Nothing is implemented yet.
-- **Revision:** 2 (2026-11-14). Incorporates the review feedback; see the [revision log](#13-revision-log) at the end.
+- **Revision:** 3 (2026-11-14). Incorporates two rounds of review feedback; see the [revision log](#13-revision-log) at the end.
 - **Scope:**
   - workspaces and membership
   - non-blocking onboarding
@@ -387,10 +387,58 @@ All of this runs in **one transaction**.
 4. Otherwise, apply all removals and soft-deletes, then delete the user. The user row is **hard-deleted**, which is the existing behaviour. Then log the user out and invalidate the session, as today.
 5. **Soft-deleted orphan workspaces** keep their data, but have no members and can't be resolved by anyone.
    - Restoring one is a future platform-admin operation.
-   - Purging them for good is a later decision (question Q3).
+   - **M2 implements no permanent deletion.** Keeping them indefinitely is a **temporary development default only** (Q3, §7.6).
 6. Any other user whose `current_workspace_id` points at a now-deleted workspace is handled by the middleware fallback on their next request.
 
-In M2, the "transfer required" path can only be reached in tests, because invitations are deferred (§6.3). The transfer UI ships with Team management. Until then, the error message tells the user to contact support.
+In M2, the "transfer required" path can only be reached in tests, because invitations are deferred (§6.3). The transfer UI ships with Team management. Until then, the error message tells the user to contact support, and support follows §7.5.
+
+### 7.5 Interim ownership-transfer procedure (until the Team management UI ships)
+
+**User-facing message** (shown by the delete-account modal on `OwnershipTransferRequired`):
+
+> You are the last Owner of: *A, B*. Ownership must be transferred to another member before your account can be deleted. Please contact support at the address in Settings → Help, and we'll arrange the transfer.
+
+The support address comes from a `SUPPORT_EMAIL` env value, shown through config.
+
+**Support procedure** (operator runbook, to be copied into `README.md` → "Operations"):
+
+1. **Verify the requester.** The request must come from the current Owner's account email address. If it doesn't, reply to that address and wait for confirmation from it.
+2. **Confirm the target.**
+   - The new Owner must already be a member of that workspace.
+   - Get written consent from the new Owner (a reply from their account email).
+   - Never promote someone who isn't a member.
+3. **Run the transfer** with the M2 command:
+   ```bash
+   php artisan workspace:transfer-ownership {workspace-slug} {new-owner-email} --demote-current={current-owner-email}
+   ```
+   - The command calls the same `TransferOwnership` action as the future UI, so it gets the same locking and invariant checks (§7.2).
+   - It shows a summary and asks for confirmation unless `--force` is passed.
+   - It refuses if the target isn't a member, or if the workspace is soft-deleted.
+4. **Audit.** The command writes a structured log entry recording:
+   - the workspace id
+   - the old and new Owner ids
+   - who ran it (`--operator=` is required)
+   - the ticket reference (`--ticket=` is required)
+   - the time
+5. **Notify both parties** by email that the transfer is done. The former Owner can then delete their account normally.
+6. **Never** edit `workspace_user` rows directly in SQL. That would bypass the invariant.
+
+**Scope:**
+- Until invitations exist, no production workspace can have a second member, so this procedure is a safety net, not an expected workflow.
+- The command stays useful as an admin tool after the UI ships.
+- It needs one feature test: success, the not-a-member refusal, the invariant still enforced, and the audit log written.
+
+### 7.6 Retention of soft-deleted workspaces (Q3)
+
+- **M2 behaviour:**
+  - Soft-deleted workspaces and their data are kept.
+  - **No purge job, command or scheduled deletion is built in M2.**
+- **Temporary default:** indefinite retention is a **development default only**, not a product policy.
+- **Required before public launch:**
+  - a written retention and permanent-deletion policy covering how long deleted workspaces and their data are kept, user-requested erasure, backups, and what customers are told
+  - this policy must take privacy and customer-data obligations into account (for example GDPR for international customers, and Pakistan's data-protection requirements)
+  - the purge implementation follows from that policy
+- **Launch-blocker:** this is a launch-blocking item in the project backlog.
 
 ## 8. Files to create or modify (proposed)
 
@@ -428,6 +476,9 @@ In M2, the "transfer required" path can only be reached in tests, because invita
 - `TransferOwnership.php`
 - `app/Actions/Users/DeleteUserAccount.php`
 
+*Commands*
+- `app/Console/Commands/TransferWorkspaceOwnership.php` (`workspace:transfer-ownership`, §7.5)
+
 *Rules and policies*
 - `app/Rules/WorkspaceRules.php`
 - `app/Policies/WorkspacePolicy.php`
@@ -442,7 +493,10 @@ In M2, the "transfer required" path can only be reached in tests, because invita
 - `database/factories/WorkspaceFactory.php`
 - `database/factories/WorkspaceMembershipFactory.php`
 
-*Tests:* the Pest files in §9. The isolation tests use a test-only `TestRecord` model and migration, kept under `tests/`.
+*Tests*
+- the Pest files in §9. The isolation tests use a test-only `TestRecord` model and migration, kept under `tests/`.
+- `tests/Integration/MySql/OwnershipConcurrencyTest.php` and its worker script `tests/Integration/MySql/bin/ownership-worker.php` (§9.9)
+- `phpunit.mysql.xml`: a separate PHPUnit config for the MySQL suite only
 
 ### 8.2 Modify
 
@@ -459,7 +513,9 @@ In M2, the "transfer required" path can only be reached in tests, because invita
 - `resources/views/pages/settings/⚡delete-user-modal.blade.php` (and `⚡delete-user-form` if needed): call `DeleteUserAccount` and show `OwnershipTransferRequired`
 - `tests/Feature/DashboardTest.php`: use `withWorkspace()`
 - `tests/Feature/Settings/ProfileUpdateTest.php`: existing delete-account tests use users that have a workspace
-- `.github/workflows/tests.yml`: CI fix
+- `.github/workflows/tests.yml`: SQLite CI fix and the new `mysql-integration` job (§10)
+- `phpunit.xml`: exclude `tests/Integration/MySql` from the default (SQLite) suites
+- `.env.example` and `config/app.php` (or a small `config/leadflow.php`): `SUPPORT_EMAIL`
 - `README.md` and `CLAUDE.md`: record the final decisions and the §5.1 bypass rules
 
 `routes/settings.php` (user-level settings) stays **unchanged**.
@@ -530,10 +586,18 @@ All three are purely additive, so no existing data changes. Existing users simpl
 - **Multiple workspaces:** a user who is the sole member of W1, Member of W2 and last Owner of W3 (which has members) is blocked. W1, W2 and W3 are all unchanged (all-or-nothing). Once W3's issue is resolved, deletion soft-deletes W1 and removes the W2 membership.
 - The delete-account modal shows the transfer-required message.
 
-**Concurrency**
-- *Deterministic:* simulate the race by running a second Owner removal inside the first one's transaction, using `DB::afterCommit` / a nested call. The invariant check, run on re-read data, rejects it.
-- *Lock order:* a test asserts the actions lock workspaces with `FOR UPDATE` in ascending id order (by inspecting the query log on MySQL).
-- **SQLite caveat:** SQLite ignores `lockForUpdate()`, so true parallel tests need MySQL (question Q2).
+**Sequential logic (SQLite, fast suite)**
+- These tests check the invariant *logic* only: each action, called one after another, re-reads the memberships and rejects removing the last Owner.
+- They are **not** concurrency tests. SQLite ignores `lockForUpdate()`, and a nested call or `DB::afterCommit()` callback runs on one connection in one transaction, so it can't show that two real transactions are serialised.
+- Real concurrency is covered only by the MySQL integration suite in §9.9.
+
+**Command**
+- `workspace:transfer-ownership`:
+  - succeeds for a member
+  - refuses a non-member and a soft-deleted workspace
+  - still enforces the invariant
+  - requires `--operator` and `--ticket`
+  - writes the audit log entry
 
 ### 9.6 Architecture tests (`tests/Arch`)
 
@@ -556,6 +620,67 @@ All three are purely additive, so no existing data changes. Existing users simpl
 
 - All 38 existing login, registration, email-verification and settings tests still pass.
 - Changes to them are limited to giving users a workspace through `withWorkspace()`.
+
+### 9.9 MySQL ownership-concurrency integration suite (required for M2 completion)
+
+**Purpose:** prove the at-least-one-Owner invariant holds under **real concurrent transactions** on MySQL/InnoDB, where `SELECT … FOR UPDATE` actually takes and waits on row locks.
+
+**Setup**
+- Location: `tests/Integration/MySql/`. It runs only through `phpunit.mysql.xml`, and is excluded from the default `phpunit.xml`.
+- **Database:** a dedicated `leadflow_testing` MySQL database. It's never the development `leadflow` database.
+  - The suite refuses to run if `DB_DATABASE` doesn't end in `_testing`.
+  - It **fails** (it doesn't skip) if the connection driver isn't `mysql`.
+- **No `RefreshDatabase`.** That wraps each test in a transaction that other processes can't see. Instead the suite runs `migrate:fresh` once per run, and each test truncates the workspace tables in `setUp`. Data is committed so independent connections can see it.
+- `innodb_lock_wait_timeout` is set per session to 10s, so a broken test fails instead of hanging.
+
+**Independent transactions: separate OS processes**
+- Two connections inside one PHP process can't wait on each other's locks, because PHP would block on the first one.
+- So the competing transactions run in **separate PHP processes**, started with Laravel's `Process` facade (Symfony Process, already installed; no new package).
+- Each worker bootstraps the app, opens its **own** MySQL connection, and runs the **real** action:
+  ```bash
+  php tests/Integration/MySql/bin/ownership-worker.php {action} {args…}
+  ```
+  It prints a JSON result (`ok`, or an exception class) and exits.
+
+**Test cases**
+
+1. **Lock contention is real (holder pattern).**
+   - Set up a workspace with Owners O1 and O2.
+   - The test process opens its own transaction and runs `SELECT … FROM workspaces WHERE id = ? FOR UPDATE`, simulating a transaction that's in progress.
+   - Start two workers at the same time: *remove O1* and *remove O2*.
+   - Assert both workers are **still running** after 1s. Confirm in `performance_schema.data_lock_waits` that they're waiting on the workspace row lock.
+   - Commit the holder transaction. Wait for both workers.
+   - **Assert:**
+     - exactly one worker returned `ok`
+     - exactly one returned `LastOwnerException`
+     - exactly **one** Owner remains in the database
+2. **Racing demotions.** Same holder pattern, with `ChangeMemberRole` demoting O1 and O2 to Admin at the same time. Exactly one succeeds and one Owner remains.
+3. **Racing account deletions.**
+   - O1 and O2 co-own workspace W, and W also has Member M.
+   - Both run `DeleteUserAccount` at the same time.
+   - Exactly one account is deleted. The other gets `OwnershipTransferRequired` and is unchanged. W keeps exactly one Owner and is **not** soft-deleted.
+4. **Leave vs. transfer.**
+   - In workspace W, O1 is the only Owner and A is an Admin.
+   - Start `LeaveWorkspace(O1)` and `TransferOwnership(O1 → A, demote O1)` at the same time.
+   - Whatever the order, W ends up with at least one Owner, and no worker leaves W with none.
+5. **Multi-workspace lock ordering (no deadlock).**
+   - Two users each belong to workspaces W1 and W2. Each worker deletes or leaves in a way that locks both workspaces.
+   - Start both at the same time, 20 iterations.
+   - Assert there's no deadlock error (`1213`), every worker finishes within the timeout, and the invariant holds in both workspaces after every iteration.
+6. **Free-running stress.**
+   - 20 iterations with no holder.
+   - Two workers line up with a MySQL `GET_LOCK('race_start')` barrier, so they enter their transactions at the same instant.
+   - The invariant (`owners >= 1` in every non-deleted workspace) is asserted after every iteration.
+
+**Commands**
+
+Local run (needs MySQL80 running and a `leadflow_testing` database):
+
+```bash
+php artisan test --configuration=phpunit.mysql.xml
+```
+
+In CI, see the `mysql-integration` job in §10.
 
 ## 10. CI corrections (D6)
 
@@ -582,11 +707,43 @@ SQLite for CI. Add to the `ci` job in `tests.yml`:
 
 Real environment variables take precedence over `.env`, so setup's `migrate` uses SQLite. Local MySQL is unaffected.
 
-### Acceptance criteria
+### Second job: `mysql-integration` (runs the MySQL suite from §9.9)
+
+The fast `ci` job stays on SQLite. A separate job runs the MySQL concurrency suite against a real MySQL 8.0 service container:
+
+```yaml
+  mysql-integration:
+    runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.0
+        env:
+          MYSQL_DATABASE: leadflow_testing
+          MYSQL_ROOT_PASSWORD: password
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h 127.0.0.1 -ppassword"
+          --health-interval=5s --health-timeout=5s --health-retries=20
+    env:
+      DB_CONNECTION: mysql
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_DATABASE: leadflow_testing
+      DB_USERNAME: root
+      DB_PASSWORD: password
+    steps:
+      # checkout, setup-php 8.4 (pdo_mysql), composer install, cp .env.example .env, key:generate
+      - run: php artisan test --configuration=phpunit.mysql.xml --fail-on-skipped
+```
+
+- The password is a throwaway value for an ephemeral CI container, not a secret.
+- `--fail-on-skipped` makes sure the suite can't "pass" by quietly skipping.
+
+### Acceptance criteria for the CI fix
 
 The CI fix is **not done** until there's a real, successful GitHub Actions run.
 1. Commit the workflow change on its own and push it, which needs your approval to push.
-2. The `tests` workflow run on GitHub must finish **green**: `composer setup` and `composer ci:check` (Pint, PHPStan, Pest) all pass.
+2. The `tests` workflow run on GitHub must finish **green**: `composer setup` and `composer ci:check` (Pint, PHPStan, Pest) all pass. Once the MySQL suite exists (step 9 of §11), the `mysql-integration` job must be green as well.
 3. Record the run URL and its conclusion in the milestone report. Verify it with `gh run view <id>` (after `gh auth login`) or by checking the Actions tab.
 4. If it fails, fix it and repeat. Don't claim success from local runs.
 
@@ -601,14 +758,37 @@ The CI fix is **not done** until there's a real, successful GitHub Actions run.
 7. `BelongsToWorkspace`, `WorkspaceScope`, `WorkspaceRules`, the bypass rules, and the test-only models, with isolation and architecture tests (§9.4, §9.6).
 8. Job infrastructure: `WorkspaceAware`, `SetWorkspaceContext`, `after_commit`, with job tests (§9.7).
 9. `WorkspaceOwnership` and the membership actions, then `DeleteUserAccount` and the modal wiring, with the ownership tests (§9.5).
-10. Workspace settings page, dashboard setup card, sidebar workspace name.
-11. Docs (README, CLAUDE.md), Pint, PHPStan, the full suite and a browser check.
+10. **MySQL concurrency suite (§9.9)** and the `mysql-integration` CI job, plus the `workspace:transfer-ownership` command and runbook (§7.5).
+11. Workspace settings page, dashboard setup card, sidebar workspace name.
+12. Docs (README including the Operations runbook, CLAUDE.md), Pint, PHPStan, the full suite and a browser check.
 
 **Dependencies**
-- Steps 3–9 each build on the previous one.
-- Step 9 needs steps 2 and 3.
-- Step 10 needs steps 5 and 6.
+- Steps 3–10 each build on the previous one.
+- Step 10 needs step 9.
+- Step 11 needs steps 5 and 6.
 - Step 1 is independent.
+
+### 11.1 Milestone 2 completion criteria
+
+Milestone 2 is complete **only when all of these hold**, each backed by an actual run (output or run URL recorded in the milestone report):
+
+1. **SQLite CI passes.**
+   - The GitHub Actions `ci` job is green: Pint, PHPStan and the full Pest suite.
+2. **The MySQL concurrency integration test passes.**
+   - The `mysql-integration` job is green on GitHub Actions.
+   - It also passes locally, through `php artisan test --configuration=phpunit.mysql.xml` against `leadflow_testing`.
+3. **The Owner invariant is verified under actual concurrent transactions.**
+   - All six §9.9 cases pass, using separate OS processes with their own MySQL connections.
+   - The holder test confirms real lock waits.
+   - Nested calls or `afterCommit` simulations do **not** count towards this criterion.
+4. **All existing and new functional tests pass:**
+   - registration and authentication: the 38 existing tests plus §9.1
+   - context, middleware and switching (§9.2, §9.3)
+   - workspace isolation (§9.4)
+   - ownership and account deletion (§9.5)
+   - architecture (§9.6) and jobs (§9.7)
+5. **No regressions in the browser:** registration, then verification, then the dashboard with the setup card, then workspace settings and account deletion.
+6. **Docs updated:** README (including the §7.5 runbook and the §7.6 launch-blocker note) and CLAUDE.md (§5.1 bypass rules).
 
 ## 12. Decisions and open questions
 
@@ -621,15 +801,15 @@ The CI fix is **not done** until there's a real, successful GitHub Actions run.
 | D3 | Account deletion | Members and Admins: memberships removed, then the account deleted. Owner with another Owner remaining: allowed. Last Owner with other members: **ownership transfer required first**. Only Owner and only member: **workspace soft-deleted** with the account. Multiple workspaces are evaluated all-or-nothing. Enforced transactionally with ordered row locks (§7). |
 | D4 | Member visibility | **All workspace members see all workspace leads** in the MVP. |
 | D5 | Onboarding | **Non-blocking**, with a dashboard setup card. |
-| D6 | CI database | **SQLite in CI.** Done only after a **real successful GitHub Actions run**. |
+| D6 | CI database | **SQLite for the fast CI suite**, done only after a **real successful GitHub Actions run**. **Plus a required MySQL integration job** for ownership concurrency (§9.9, §10). |
 
 ### 12.2 Open questions
 
 | # | Question | Default if not answered |
 | --- | --- | --- |
-| Q1 | Until the Team management milestone, the "transfer ownership required" message can't link to a transfer UI. Is "contact support" acceptable as the interim message? | Yes, "contact support" |
-| Q2 | Should a separate CI job run the concurrency and isolation tests on MySQL (a service container), since SQLite ignores row locks? | Defer to the Team management milestone, when multi-member paths become reachable |
-| Q3 | Should soft-deleted orphan workspaces (from account deletion) be permanently purged after a retention period, and how long? | Keep them indefinitely; decide with billing / data retention |
+| Q1 | Interim handling of ownership transfer before the Team management UI | **Resolved:** a "contact support" message plus a documented support runbook and the `workspace:transfer-ownership` command (§7.5) |
+| Q2 | MySQL concurrency testing | **Resolved: required in M2.** The §9.9 MySQL integration suite (separate processes, real row locks) and the `mysql-integration` CI job must pass before M2 is complete. SQLite stays for the fast suite. |
+| Q3 | Retention of soft-deleted workspaces | **Resolved for M2:** keep them, with no permanent deletion implemented. Indefinite retention is a *temporary development default*. A privacy-aware retention and purge policy is **required before public launch** (§7.6). |
 | Q4 | Should account deletion soft-delete the user too, for audit? Today it's a hard delete, as in the starter kit. | Keep the hard delete |
 | Q5 | May a user own several workspaces, by creating more from the onboarding page? In M2, onboarding only runs for users with no workspace. | One-by-default in M2; multi-workspace creation comes with the switcher UI |
 
@@ -638,9 +818,22 @@ The CI fix is **not done** until there's a real, successful GitHub Actions run.
 - Any new tenant model or raw query must follow §5. Architecture tests reduce, but can't remove, the chance of a mistake.
 - Livewire persistent middleware must be kept in mind for every new workspace route group.
 - The `exists:` validation hole needs reviewer attention on every Form Request. `WorkspaceRules` is the only sanctioned way.
-- Row locking is only really exercised on MySQL. Local runs and CI run on SQLite (Q2).
+- Process-based concurrency tests can be flaky if they rely on timing. The holder pattern, the `GET_LOCK` barrier, `performance_schema` lock-wait checks and the 10s lock-wait timeout keep them deterministic. Any flakiness is a bug to fix, not a test to skip.
+- The MySQL suite must never point at a development or production database. It's guarded by the `_testing` name check.
+- Data-retention obligations (Q3) are an open launch-blocker.
 
 ## 13. Revision log
+
+### Revision 3 (2026-11-14)
+
+1. **Q2, MySQL concurrency testing:**
+   - Changed from "defer" to **required in M2**.
+   - Added the §9.9 MySQL integration suite: separate OS processes, each with its own MySQL connection, the holder pattern with real lock-wait checks, a `GET_LOCK` barrier for stress runs, and six cases (racing removals, demotions, account deletions, leave vs. transfer, multi-workspace lock order, stress).
+   - Added `phpunit.mysql.xml` and the `mysql-integration` CI job (MySQL 8.0 service, `--fail-on-skipped`).
+   - Removed the claim that nested calls or `DB::afterCommit()` simulate concurrency. The SQLite ownership tests are now described as logic tests only.
+2. **Q3, retention:** keep soft-deleted workspaces with no permanent deletion in M2. Indefinite retention is now marked a temporary development default. A privacy-aware retention and purge policy is a launch-blocker (§7.6).
+3. **Q1, ownership transfer:** kept the "contact support" message. Documented the interim support runbook (identity check, member check, written consent, audit, notification) and the `workspace:transfer-ownership` command that uses the same locked action, with a feature test (§7.5).
+4. **Completion criteria:** added §11.1. M2 is complete only when SQLite CI passes, the MySQL concurrency suite passes (on CI and locally), the Owner invariant is verified under real concurrent transactions, and all registration, authentication, isolation and ownership tests pass. Updated the implementation order, the files list, D6 and the risks to match.
 
 ### Revision 2 (2026-11-14)
 
