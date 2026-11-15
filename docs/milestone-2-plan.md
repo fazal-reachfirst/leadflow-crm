@@ -409,8 +409,12 @@ The support address comes from a `SUPPORT_EMAIL` env value, shown through config
    - Never promote someone who isn't a member.
 3. **Run the transfer** with the M2 command:
    ```bash
-   php artisan workspace:transfer-ownership {workspace-slug} {new-owner-email} --demote-current={current-owner-email}
+   php artisan workspace:transfer-ownership {workspace-slug} {new-owner-email} \
+       --demote-current={current-owner-email} \
+       --operator={operator-email} \
+       --ticket={ticket-reference}
    ```
+   - `--operator` and `--ticket` are **required**. The command refuses to run without them (see step 4).
    - The command calls the same `TransferOwnership` action as the future UI, so it gets the same locking and invariant checks (§7.2).
    - It shows a summary and asks for confirmation unless `--force` is passed.
    - It refuses if the target isn't a member, or if the workspace is soft-deleted.
