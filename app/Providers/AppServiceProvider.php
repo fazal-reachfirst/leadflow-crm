@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Support\WorkspaceContext;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
@@ -15,7 +16,8 @@ class AppServiceProvider extends ServiceProvider
      */
     public function register(): void
     {
-        //
+        // Scoped, not a singleton: reset at the end of every request and queued job.
+        $this->app->scoped(WorkspaceContext::class);
     }
 
     /**
