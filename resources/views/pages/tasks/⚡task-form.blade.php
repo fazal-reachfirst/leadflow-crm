@@ -40,7 +40,7 @@ new class extends Component {
     private function resetForm(): void
     {
         $this->reset('title', 'description');
-        $this->due_date = today()->addDay()->toDateString();
+        $this->due_date = Task::localToday()->addDay()->toDateString();
         $this->priority = TaskPriority::Medium->value;
         $this->lead_id = (string) $this->leadId;
         $this->assigned_to = (string) auth()->id();

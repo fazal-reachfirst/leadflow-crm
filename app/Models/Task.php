@@ -6,6 +6,7 @@ use App\Enums\ActivityType;
 use App\Enums\TaskPriority;
 use App\Exceptions\CrossWorkspaceWriteException;
 use App\Models\Concerns\BelongsToWorkspace;
+use App\Support\WorkspaceContext;
 use Carbon\CarbonImmutable;
 use Database\Factories\TaskFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
@@ -81,7 +82,28 @@ class Task extends Model
 
     public function isOverdue(): bool
     {
-        return ! $this->isCompleted() && $this->due_date->isBefore(today());
+        return ! $this->isCompleted() && $this->due_date->toDateString() < static::localToday()->toDateString();
+    }
+
+    public function isDueToday(): bool
+    {
+        return $this->due_date->toDateString() === static::localToday()->toDateString();
+    }
+
+    public function isUpcoming(): bool
+    {
+        return $this->due_date->toDateString() > static::localToday()->toDateString();
+    }
+
+    /**
+     * Today in the active workspace's timezone (UTC with no context). Due dates
+     * are calendar dates, so "today" and "overdue" follow the business's clock.
+     */
+    public static function localToday(): CarbonImmutable
+    {
+        $context = app(WorkspaceContext::class);
+
+        return $context->has() ? $context->current()->today() : CarbonImmutable::today();
     }
 
     public function complete(): void
@@ -113,7 +135,7 @@ class Task extends Model
      */
     public function scopeOverdue(Builder $query): void
     {
-        $query->whereNull('completed_at')->whereDate('due_date', '<', today());
+        $query->whereNull('completed_at')->whereDate('due_date', '<', static::localToday()->toDateString());
     }
 
     /**
@@ -121,7 +143,7 @@ class Task extends Model
      */
     public function scopeDueToday(Builder $query): void
     {
-        $query->whereNull('completed_at')->whereDate('due_date', today());
+        $query->whereNull('completed_at')->whereDate('due_date', static::localToday()->toDateString());
     }
 
     /**

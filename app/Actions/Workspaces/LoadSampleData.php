@@ -105,7 +105,7 @@ class LoadSampleData
                 $task = Task::create([
                     'title' => $title,
                     'lead_id' => $leads[$index]->id,
-                    'due_date' => today()->addDays($dueIn),
+                    'due_date' => Task::localToday()->addDays($dueIn)->toDateString(),
                     'priority' => $priority,
                     'assigned_to' => $owner?->id,
                 ]);

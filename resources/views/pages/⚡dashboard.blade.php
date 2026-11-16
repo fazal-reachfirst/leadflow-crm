@@ -61,7 +61,7 @@ new #[Title('Dashboard')] class extends Component {
     {
         return Task::query()
             ->open()
-            ->whereDate('due_date', '<=', today()->addDays(7))
+            ->whereDate('due_date', '<=', Task::localToday()->addDays(7)->toDateString())
             ->with('lead')
             ->orderBy('due_date')
             ->orderByRaw("case priority when 'high' then 0 when 'medium' then 1 else 2 end")
@@ -211,8 +211,8 @@ new #[Title('Dashboard')] class extends Component {
                             <a href="{{ route('leads.show', $task->lead) }}" wire:navigate class="truncate text-xs text-slate-500 hover:text-brand-blue">{{ $task->lead->name }}</a>
                         @endif
                     </div>
-                    <span class="shrink-0 text-xs font-medium {{ $task->isOverdue() ? 'text-red-600' : ($task->due_date->isToday() ? 'text-amber-600' : 'text-slate-500') }}">
-                        {{ $task->isOverdue() ? __('Overdue') : ($task->due_date->isToday() ? __('Today') : $task->due_date->format('M j')) }}
+                    <span class="shrink-0 text-xs font-medium {{ $task->isOverdue() ? 'text-red-600' : ($task->isDueToday() ? 'text-amber-600' : 'text-slate-500') }}">
+                        {{ $task->isOverdue() ? __('Overdue') : ($task->isDueToday() ? __('Today') : $task->due_date->format('M j')) }}
                     </span>
                 </div>
             @empty

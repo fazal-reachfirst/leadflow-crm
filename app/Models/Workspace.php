@@ -53,6 +53,14 @@ class Workspace extends Model
     }
 
     /**
+     * Today's date in this workspace's timezone (due dates are local calendar dates).
+     */
+    public function today(): CarbonImmutable
+    {
+        return CarbonImmutable::now($this->timezone ?: 'UTC')->startOfDay();
+    }
+
+    /**
      * @return HasMany<WorkspaceMembership, $this>
      */
     public function memberships(): HasMany

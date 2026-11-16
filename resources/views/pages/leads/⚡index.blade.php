@@ -147,7 +147,7 @@ new #[Title('Leads')] class extends Component {
                             <th class="hidden px-4 py-3 lg:table-cell">{{ __('Assigned to') }}</th>
                             <th class="hidden px-4 py-3 text-right sm:table-cell">{{ __('Value') }}</th>
                             <th class="hidden px-4 py-3 lg:table-cell">{{ __('Added') }}</th>
-                            <th class="px-4 py-3"><span class="sr-only">{{ __('Actions') }}</span></th>
+                            <th class="sticky end-0 bg-slate-50 px-2 py-3 sm:px-4 dark:bg-slate-800"><span class="sr-only">{{ __('Actions') }}</span></th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100 dark:divide-slate-800">
@@ -162,7 +162,8 @@ new #[Title('Leads')] class extends Component {
                                 <td class="hidden px-4 py-3 text-slate-600 lg:table-cell dark:text-slate-400">{{ $lead->assignee?->name ?? '—' }}</td>
                                 <td class="hidden px-4 py-3 text-right tabular-nums text-slate-700 sm:table-cell dark:text-slate-300">{{ $lead->estimated_value !== null ? number_format((float) $lead->estimated_value, 2) : '—' }}</td>
                                 <td class="hidden px-4 py-3 text-slate-500 lg:table-cell">{{ $lead->created_at?->format('M j, Y') }}</td>
-                                <td class="px-4 py-3 text-right">
+                                {{-- Pinned to the right edge so the actions stay reachable when the table scrolls on phones. --}}
+                                <td class="sticky end-0 bg-card px-2 py-3 text-right shadow-[-8px_0_8px_-8px_rgb(0_0_0/0.15)] sm:px-4 sm:shadow-none dark:bg-slate-900">
                                     <flux:dropdown position="bottom" align="end">
                                         <flux:button size="sm" variant="ghost" icon="ellipsis-horizontal" :aria-label="__('Actions')" />
                                         <flux:menu>

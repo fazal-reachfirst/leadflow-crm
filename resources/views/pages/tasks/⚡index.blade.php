@@ -37,8 +37,8 @@ new #[Title('Tasks')] class extends Component {
 
         return [
             __('Overdue') => $open->filter->isOverdue()->values(),
-            __('Due today') => $open->filter(fn (Task $t) => $t->due_date->isToday())->values(),
-            __('Upcoming') => $open->filter(fn (Task $t) => $t->due_date->isAfter(today()))->values(),
+            __('Due today') => $open->filter(fn (Task $t) => $t->isDueToday())->values(),
+            __('Upcoming') => $open->filter(fn (Task $t) => $t->isUpcoming())->values(),
         ];
     }
 

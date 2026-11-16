@@ -6,6 +6,7 @@ use App\Actions\Workspaces\CreateWorkspace;
 use App\Concerns\PasswordValidationRules;
 use App\Concerns\ProfileValidationRules;
 use App\Models\User;
+use DateTimeZone;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Laravel\Fortify\Contracts\CreatesNewUsers;
@@ -36,7 +37,11 @@ class CreateNewUser implements CreatesNewUsers
                 'password' => $input['password'],
             ]);
 
-            $this->createWorkspace->handle($user, CreateWorkspace::defaultNameFor($user));
+            // The browser-detected timezone is a convenience; anything invalid falls back to UTC.
+            $timezone = $input['timezone'] ?? '';
+            $details = in_array($timezone, DateTimeZone::listIdentifiers(), true) ? ['timezone' => $timezone] : [];
+
+            $this->createWorkspace->handle($user, CreateWorkspace::defaultNameFor($user), $details);
 
             return $user;
         });

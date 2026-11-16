@@ -7,6 +7,9 @@
 
         <form method="POST" action="{{ route('register.store') }}" class="flex flex-col gap-6">
             @csrf
+            {{-- The browser's timezone becomes the new workspace's timezone (validated server-side). --}}
+            <input type="hidden" name="timezone" id="register-timezone" value="{{ old('timezone') }}">
+            <script>try { document.getElementById('register-timezone').value = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}</script>
             <!-- Name -->
             <flux:input
                 name="name"
