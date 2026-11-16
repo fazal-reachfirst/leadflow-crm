@@ -1,6 +1,6 @@
 # Milestone 2 — Workspace Architecture and Implementation Plan
 
-- **Status:** Proposed, awaiting approval. Nothing is implemented yet.
+- **Status:** Approved (Revision 3, with the 2026-11-16 amendment). Implementation in progress: Steps 1 (CI fix) and 2 (database and model foundation) are complete; Steps 3–12 are not started.
 - **Revision:** 3 (2026-11-14). Incorporates two rounds of review feedback; see the [revision log](#13-revision-log) at the end.
 - **Scope:**
   - workspaces and membership
