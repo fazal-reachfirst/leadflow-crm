@@ -123,4 +123,10 @@ return [
         'store' => env('APP_MAINTENANCE_STORE', 'database'),
     ],
 
+    /*
+    | Email of the local demo account used by Database\Seeders\DemoSeeder.
+    */
+
+    'demo_user_email' => env('DEMO_USER_EMAIL', 'demo@leadflow.test'),
+
 ];

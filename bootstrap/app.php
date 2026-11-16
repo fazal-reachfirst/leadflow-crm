@@ -1,9 +1,11 @@
 <?php
 
+use App\Http\Middleware\EnsureWorkspace;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Middleware\SubstituteBindings;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -12,7 +14,16 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
-        //
+        $middleware->alias([
+            'workspace' => EnsureWorkspace::class,
+        ]);
+
+        // The context must be set before route model binding, so bound tenant
+        // models resolve through WorkspaceScope (another workspace's id → 404).
+        $middleware->prependToPriorityList(
+            before: SubstituteBindings::class,
+            prepend: EnsureWorkspace::class,
+        );
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         $exceptions->shouldRenderJsonWhen(

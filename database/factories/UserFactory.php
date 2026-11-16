@@ -2,7 +2,10 @@
 
 namespace Database\Factories;
 
+use App\Enums\WorkspaceRole;
 use App\Models\User;
+use App\Models\Workspace;
+use App\Models\WorkspaceMembership;
 use Illuminate\Database\Eloquent\Factories\Factory;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Str;
@@ -44,6 +47,24 @@ class UserFactory extends Factory
         return $this->state(fn (array $attributes) => [
             'email_verified_at' => null,
         ]);
+    }
+
+    /**
+     * Give the user a workspace (as its current one) with the given role.
+     */
+    public function withWorkspace(WorkspaceRole $role = WorkspaceRole::Owner, ?Workspace $workspace = null): static
+    {
+        return $this->afterCreating(function (User $user) use ($role, $workspace) {
+            $workspace ??= Workspace::factory()->create();
+
+            WorkspaceMembership::factory()
+                ->for($user)
+                ->for($workspace)
+                ->role($role)
+                ->create();
+
+            $user->forceFill(['current_workspace_id' => $workspace->id])->save();
+        });
     }
 
     /**

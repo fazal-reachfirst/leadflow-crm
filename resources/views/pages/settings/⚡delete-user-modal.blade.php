@@ -1,6 +1,8 @@
 <?php
 
+use App\Actions\Users\DeleteUserAccount;
 use App\Concerns\PasswordValidationRules;
+use App\Exceptions\OwnershipTransferRequired;
 use App\Livewire\Actions\Logout;
 use Illuminate\Support\Facades\Auth;
 use Livewire\Component;
@@ -13,13 +15,22 @@ new class extends Component {
     /**
      * Delete the currently authenticated user.
      */
-    public function deleteUser(Logout $logout): void
+    public function deleteUser(Logout $logout, DeleteUserAccount $deleteUserAccount): void
     {
         $this->validate([
             'password' => $this->currentPasswordRules(),
         ]);
 
-        tap(Auth::user(), $logout(...))->delete();
+        try {
+            // Never leaves a workspace without an Owner (plan §7.4).
+            $deleteUserAccount->handle(Auth::user(), beforeDelete: $logout(...));
+        } catch (OwnershipTransferRequired $e) {
+            $this->addError('ownership', __('You are the last Owner of: :workspaces. Ownership must be transferred to another member before your account can be deleted. Please contact support and we\'ll arrange the transfer.', [
+                'workspaces' => implode(', ', $e->workspaceNames()),
+            ]));
+
+            return;
+        }
 
         $this->redirect('/', navigate: true);
     }
@@ -34,6 +45,10 @@ new class extends Component {
                 {{ __('Once your account is deleted, all of its resources and data will be permanently deleted. Please enter your password to confirm you would like to permanently delete your account.') }}
             </flux:subheading>
         </div>
+
+        @error('ownership')
+            <flux:callout variant="danger" icon="exclamation-triangle" :heading="$message" />
+        @enderror
 
         <flux:input wire:model="password" :label="__('Password')" type="password" viewable />
 
