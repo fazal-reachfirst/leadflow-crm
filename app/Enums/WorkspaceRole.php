@@ -24,11 +24,11 @@ enum WorkspaceRole: string
     }
 
     /**
-     * Edit workspace details on the settings page (Owner and Admin, per §6.1).
+     * Edit workspace details on the settings page. Owners only.
      */
     public function canEditWorkspace(): bool
     {
-        return $this === self::Owner || $this === self::Admin;
+        return $this === self::Owner;
     }
 
     /**

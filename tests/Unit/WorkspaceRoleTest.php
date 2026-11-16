@@ -11,9 +11,9 @@ test('every role can access and switch into its workspace', function (WorkspaceR
     expect($role->canAccessWorkspace())->toBeTrue();
 })->with(WorkspaceRole::cases());
 
-test('owners and admins can edit workspace details, members cannot', function () {
+test('only owners can edit workspace details', function () {
     expect(WorkspaceRole::Owner->canEditWorkspace())->toBeTrue()
-        ->and(WorkspaceRole::Admin->canEditWorkspace())->toBeTrue()
+        ->and(WorkspaceRole::Admin->canEditWorkspace())->toBeFalse()
         ->and(WorkspaceRole::Member->canEditWorkspace())->toBeFalse();
 });
 

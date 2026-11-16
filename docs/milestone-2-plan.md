@@ -95,7 +95,7 @@ A nullable FK → workspaces, set to null when the workspace is deleted. Not mas
 8. **D5 (non-blocking onboarding):**
    - The dashboard shows a "Finish setting up your workspace" card while `onboarded_at` is null.
    - The card links to the **Workspace settings** page (name, timezone, country, industry, website).
-   - Saving that page sets `onboarded_at`.
+   - Saving that page sets `onboarded_at`. Only Owners can save workspace details (§6.1).
    - Nothing blocks use of the app.
 9. **User with no workspace** (for example the existing seeded test user, or a user whose only workspace was deleted): the `workspace` middleware redirects them to `/onboarding/workspace`, a "Create your workspace" page that runs `CreateWorkspace` with the user as Owner.
 
@@ -297,7 +297,7 @@ Five independent layers, so a mistake in one doesn't expose data.
 | --- | --- | --- | --- | --- |
 | Use CRM data. **D4: all members see all leads in the workspace** | ✓ | ✓ | ✓ | CRM milestones |
 | View the workspace and switch into it | ✓ | ✓ | ✓ | **M2** |
-| Edit workspace details (settings page) | ✓ | ✓ | – | **M2** |
+| Edit workspace details (settings page) | ✓ | – | – | **M2** |
 | Change roles, remove members, transfer ownership | ✓ (all) | Members only | – | **M2 domain actions only, no UI** (§6.3) |
 | Leave a workspace | Only if another Owner remains | ✓ | ✓ | **M2 action only, no UI** |
 | Invite members | ✓ | ✓ | – | **Deferred** (§6.3) |
@@ -548,7 +548,8 @@ All three are purely additive, so no existing data changes. Existing users simpl
 ### 9.2 Context and middleware
 
 - When unauthenticated, `WorkspaceContext::current()` throws, `has()` is false, and querying a tenant model throws `MissingWorkspaceContext`.
-- A member can reach the dashboard and workspace settings, and the context is set to their workspace.
+- A member can reach the dashboard, and the context is set to their workspace.
+- Saving workspace details succeeds for an Owner and is denied (403) for an Admin or a Member (§6.1).
 - A `current_workspace_id` pointing at a workspace they're not a member of, or a deleted one, falls back to another membership and is corrected in the database. It never fails open.
 - `runAs` restores the previous context even when the callback throws.
 - The context is empty again at the start of the next request or job (scoped reset).
@@ -827,6 +828,10 @@ Milestone 2 is complete **only when all of these hold**, each backed by an actua
 - Data-retention obligations (Q3) are an open launch-blocker.
 
 ## 13. Revision log
+
+### Revision 3 amendment (2026-11-16)
+
+- **Workspace details are Owner-only.** §6.1 previously allowed Admins to edit workspace details; the confirmed decision is Owner only. Updated §6.1, the onboarding note in §3 and the §9.2 tests to match. No other role capabilities changed.
 
 ### Revision 3 (2026-11-14)
 
