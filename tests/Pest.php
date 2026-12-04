@@ -2,6 +2,7 @@
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Monolog\Handler\NullHandler;
+use Tests\MySql\MySqlTestCase;
 use Tests\TestCase;
 
 /*
@@ -23,6 +24,14 @@ pest()->extend(TestCase::class)
         config(['logging.channels.audit' => ['driver' => 'monolog', 'handler' => NullHandler::class]]);
     })
     ->in('Feature');
+
+// MySQL concurrency suite (phpunit.mysql.xml only): real commits, so the
+// worker processes can see the data; tables are truncated between tests.
+pest()->extend(MySqlTestCase::class)
+    ->beforeEach(function () {
+        config(['logging.channels.audit' => ['driver' => 'monolog', 'handler' => NullHandler::class]]);
+    })
+    ->in('MySql');
 
 /*
 |--------------------------------------------------------------------------
