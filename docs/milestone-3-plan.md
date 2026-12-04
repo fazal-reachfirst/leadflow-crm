@@ -1,6 +1,8 @@
 # Milestone 3 — Team Collaboration & Workspace Management
 
-- **Status:** Approved in direction, with the review amendments of 2026-12-04 (see §13). All 17 decisions in §12 are approved. Implementation has **not** started and waits for a go-ahead per step.
+- **Status (2026-12-05):** Steps 1–9 implemented (see §13, Implementation status). The MySQL suite is green locally and in GitHub Actions. **Remaining for completion (§10):** the manual browser walkthrough with two real accounts (Step 9).
+
+  Approved 2026-12-04 with the review amendments (§13); all 17 decisions in §12 are approved.
 - **Baseline:** commit `280ed1e` (MVP). 140 tests passing, Pint passing, PHPStan level 7 with 0 errors.
 - **Builds on:** `docs/milestone-2-plan.md` (Revision 3 + 2026-11-16 amendment). Where this plan refers to "M2 §x", it means that document.
 - **Scope:** team invitations, member management, ownership transfer, a proper workspace switcher, and the deferred hardening work that becomes necessary once workspaces have more than one member.
@@ -584,6 +586,18 @@ Milestone 3 is complete only when all of these hold:
 ---
 
 ## 13. Revision log
+
+### Implementation status (2026-12-05)
+
+- **Steps 1–7:** implemented in `afafec1`. 317 SQLite tests, Pint and PHPStan (0 errors) green.
+- **Step 8:** done; `mysql-integration` green in GitHub Actions on PR #1.
+  - Added `tests/MySql` (7 races behind a deterministic lock-wait gate), `phpunit.mysql.xml`, `composer test:mysql` and the `mysql-integration` CI job.
+  - Green locally on MySQL 8.0.46.
+  - Verified to fail when the workspace row lock is removed.
+- **Step 9:** README and CLAUDE.md updated.
+  - README: team features, operations runbook, SMTP, and a deployment checklist including access-log masking.
+  - CLAUDE.md: current state and tenancy rules.
+- **Open:** the browser walkthrough with two real accounts.
 
 ### Review amendments (2026-12-04)
 

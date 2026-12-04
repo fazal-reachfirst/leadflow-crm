@@ -15,13 +15,19 @@ The product helps businesses:
 
 ## Current state
 
-- **Milestone 1 (foundation) is done:**
-  - Laravel 13 with the Livewire starter kit (Fortify auth, Flux UI, Pest)
-  - branded layout
-  - MySQL database
-  - Herd site at `http://leadflow.test`
-- **Not built yet:** workspaces/tenancy, Spatie Permission, Filament, Sanctum, CRM modules.
-- See `README.md` for setup and the planned multi-tenancy design.
+- **Milestone 1 (foundation) is done:** Laravel 13 with the Livewire starter kit (Fortify auth, Flux UI, Pest), branded layout, MySQL, Herd site at `http://leadflow.test`.
+- **Milestone 2 (workspaces and tenancy) is done:** row-level tenancy as described under Architecture.
+- **Milestone 3 (team collaboration) is implemented:**
+  - invitations
+  - members page (change role, remove, leave)
+  - ownership transfer (in the app and through `workspace:transfer-ownership`)
+  - workspace switcher and stale-tab protection
+  - architecture tests
+  - MySQL concurrency suite
+  - Plan and status: `docs/milestone-3-plan.md`.
+- **Early CRM work exists** (MVP delivery): dashboard, leads, pipeline view, tasks, activity log, workspace settings, sample data. It still needs the full module work listed under Modules.
+- **Not built yet:** Spatie Permission, Filament, Sanctum, configurable pipelines, quotations, lead-capture forms, reports, billing.
+- See `README.md` for setup, team features and the operations runbook.
 
 ## Technology stack
 
@@ -54,6 +60,7 @@ Run all of these from `leadflow/`.
 
 ```bash
 php artisan test               # Pest suite (SQLite in memory, no MySQL needed)
+composer test:mysql            # MySQL concurrency suite (needs the leadflow_testing database)
 vendor/bin/pint                # code style; run before finishing
 vendor/bin/phpstan analyse     # static analysis (Larastan)
 php artisan migrate            # MySQL connection settings come from .env
@@ -68,6 +75,7 @@ php artisan flux:icon <name>   # import a Lucide icon into resources/views/flux/
   export PATH="$HOME/.config/herd/bin/php84:$PATH"
   ```
   PowerShell finds it through Herd automatically.
+- In Git Bash, run PHPStan from `/D/...` (uppercase drive letter). From `/d/...` it reports false `env()` errors for every config file.
 - If `http://leadflow.test` doesn't respond, the Herd desktop app isn't running.
 - If MySQL refuses connections, the `MySQL80` Windows service is stopped. Starting it needs an admin terminal.
 
@@ -96,7 +104,29 @@ Install no tenancy package without approval.
 - Add automated tenant-isolation tests for every business-owned resource.
 - Use proper indexes and foreign keys.
 
-**Before building it:** don't implement the full tenancy system until its data model and security approach have been planned and approved.
+**As built (M2 and M3), follow these:**
+- New business-owned models use `BelongsToWorkspace`. Never put `workspace_id` in `$fillable`.
+- Validate ids with `WorkspaceRules::exists()` / `WorkspaceRules::member()`, never raw `exists:` rules on tenant tables.
+- Workspace-aware Livewire components extend `App\Livewire\WorkspaceComponent`, which pins them and protects stale tabs.
+- **Scope bypass:** `withoutWorkspaceScope()` (or `withoutGlobalScope(s)`) is allowed only in:
+  - `BelongsToWorkspace`
+  - `FindInvitationByToken`
+  - `app/Console/Commands/`
+
+  Every use needs a `// workspace-scope-bypass: <reason>` comment on the line above. `tests/Feature/Arch/WorkspaceRulesTest.php` enforces this.
+- **Membership writes:** `workspace_user` (`WorkspaceMembership`) is written only in:
+  - `app/Actions/Workspaces`
+  - `app/Actions/Invitations`
+  - `DeleteUserAccount`
+  - `App\Support\WorkspaceOwnership`
+
+  They take locks through `WorkspaceOwnership::lock()`, in one global order (workspaces → memberships → invitations, each ascending id), and check rules on the locked rows. Every workspace keeps at least one Owner.
+- **Invitations:** tokens are bearer credentials.
+  - Store only the SHA-256 hash.
+  - Never log the token, flash it, or put it in a public Livewire property.
+  - Ownership is never granted by invitation, only by an Owner (with password re-entry) to an existing member.
+- Membership/locking changes need a race test in `tests/MySql` as well as SQLite tests.
+- Queued jobs that touch workspace data must carry and re-check the workspace (deferred until the first such job, milestone-3-plan §11).
 
 ### Code organisation
 
