@@ -4,8 +4,11 @@ namespace App\Providers;
 
 use App\Support\WorkspaceContext;
 use Carbon\CarbonImmutable;
+use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Date;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Validation\Rules\Password;
 
@@ -26,6 +29,9 @@ class AppServiceProvider extends ServiceProvider
     public function boot(): void
     {
         $this->configureDefaults();
+
+        // Invitation pages: tokens are bearer credentials, so slow down guessing (§4.8).
+        RateLimiter::for('invitations', fn (Request $request) => Limit::perMinute(30)->by($request->ip()));
     }
 
     /**

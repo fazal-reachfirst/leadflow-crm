@@ -11,10 +11,10 @@ use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
-use Livewire\Component;
+use App\Livewire\WorkspaceComponent;
 use Livewire\WithPagination;
 
-new #[Title('Leads')] class extends Component {
+new #[Title('Leads')] class extends WorkspaceComponent {
     use WithPagination;
 
     #[Url(except: '')]

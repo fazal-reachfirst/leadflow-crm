@@ -1,6 +1,6 @@
 # Milestone 3 — Team Collaboration & Workspace Management
 
-- **Status:** Proposed, awaiting approval. Nothing in this document is implemented.
+- **Status:** Approved in direction, with the review amendments of 2026-12-04 (see §13). All 17 decisions in §12 are approved. Implementation has **not** started and waits for a go-ahead per step.
 - **Baseline:** commit `280ed1e` (MVP). 140 tests passing, Pint passing, PHPStan level 7 with 0 errors.
 - **Builds on:** `docs/milestone-2-plan.md` (Revision 3 + 2026-11-16 amendment). Where this plan refers to "M2 §x", it means that document.
 - **Scope:** team invitations, member management, ownership transfer, a proper workspace switcher, and the deferred hardening work that becomes necessary once workspaces have more than one member.
@@ -92,23 +92,36 @@ This **preserves** the approved matrix (M2 §6.1 + 2026-11-16 amendment). The on
 | Use CRM data (all leads in workspace, D4) | ✓ | ✓ | ✓ | M2 |
 | View workspace, switch into it | ✓ | ✓ | ✓ | M2 |
 | Edit workspace details | ✓ | – | – | M2 amendment |
-| **View member list** | ✓ | ✓ | ✓ | New (read-only; D-M3-2) |
+| **View member list** (name, email, role, joined date only; §3.1) | ✓ | ✓ | ✓ (read-only) | New (D-M3-2) |
 | Invite as **Admin** | ✓ | – | – | `canAssignRole(Admin)` |
 | Invite as **Member** | ✓ | ✓ | – | `canAssignRole(Member)` |
 | Invite as **Owner** | – | – | – | D-M3-1: ownership only via transfer/promotion of an existing member |
 | View pending invitations | ✓ | ✓ | – | |
 | Resend / revoke an invitation | ✓ (any) | ✓ (Member-role invitations only) | – | mirrors `canAssignRole` |
 | Change a member's role | ✓ (any, subject to last-Owner rule) | Members only, and only to Member (i.e. no-op) → effectively **none** | – | `canManageMember` + `canAssignRole` |
-| Promote a member to Owner | ✓ | – | – | `canAssignRole(Owner)` |
+| Promote a member to Owner | ✓ **+ password confirmation** | – | – | `canAssignRole(Owner)`; §3.2 |
 | Remove a member | ✓ (any, subject to last-Owner rule) | Members only | – | `canManageMember` |
 | Leave the workspace | Only if another Owner remains | ✓ | ✓ | M2 §6.1 |
-| Transfer ownership | ✓ | – | – | `canTransferOwnership` |
+| Transfer ownership | ✓ **+ password confirmation** | – | – | `canTransferOwnership`; §3.2 |
 | Delete workspace, billing | ✓ | – | – | Later milestone |
 
 **Notes**
 - Admins cannot change roles at all in practice: the only role they may assign is Member, and the only people they may manage are already Members. The UI hides role controls for Admins rather than showing a pointless dropdown.
 - **Nobody can act on themselves through "manage member"** paths. Changing your own role is done by "Leave" or by another Owner. An Owner may demote themselves only through the ownership-transfer flow (§5), which guarantees another Owner exists.
 - All checks are enforced in policies **and** re-checked inside the locked action (the role read under lock is authoritative; the policy check before the lock is for fast UI feedback).
+- **Preserved permissions (approved, unchanged):** only Owners edit workspace settings; Admins manage Members but never Owners or other Admins; Members have read-only access to the member list; **only Owners can grant Owner privileges**, and only to an existing member.
+
+### 3.1 Member-list privacy
+
+The member list shows exactly four fields per member: **name, email, role, joined date** (`workspace_user.joined_at`). It never shows or loads anything else from the user account: no 2FA/passkey status, email-verification state, last login, other workspace memberships, `current_workspace_id`, timestamps of the user record, or any personal data added to profiles later. The query selects only `users.id, users.name, users.email` plus the membership's `id, role, joined_at`, so extra columns can't leak through serialisation into Livewire payloads.
+
+### 3.2 Password confirmation for granting Owner privileges
+
+Any action that **grants Owner** requires the acting Owner to re-enter their current password:
+- promoting an existing member to Owner (`ChangeMemberRole` with `newRole = owner`), and
+- transferring ownership (`TransferOwnership`).
+
+Both use the **same mechanism**: the confirmation modal contains a password field validated server-side with Laravel's `current_password` rule, inside the Livewire action, on every attempt (no reuse of an earlier confirmation, no client-side check). A wrong password writes nothing. Password confirmation is checked **before** the locked transaction starts, so a slow password hash never holds row locks. The password is never logged (§9.12).
 
 **Policy methods (proposed)** on `WorkspacePolicy`: `viewMembers`, `invite(User, Workspace, WorkspaceRole $role)`, `manageInvitation(User, WorkspaceInvitation)`, `changeRole(User, WorkspaceMembership $target, WorkspaceRole $newRole)`, `removeMember(User, WorkspaceMembership $target)`, `leave(User, Workspace)`, `transferOwnership(User, Workspace)`. Existing `view`, `switchTo`, `update` are unchanged.
 
@@ -139,14 +152,28 @@ This **preserves** the approved matrix (M2 §6.1 + 2026-11-16 amendment). The on
 - The link is `GET /invitations/{token}`. Lookup is `where('token_hash', hash('sha256', $token))` — an indexed equality on a hash, so no timing side-channel on the stored value.
 - **Single use:** acceptance locks the invitation row (`FOR UPDATE`), checks `pending`, and sets `accepted_at` in the same transaction that creates the membership.
 - **Resend rotates the token** and resets `expires_at`; the previous link stops working immediately.
-- Tokens never appear in logs. The notification URL is built from the plain token only at send time.
+- The notification URL is built from the plain token only at send time.
 - The invitation page sets `Referrer-Policy: no-referrer` so the token can't leak to third-party links on that page.
+
+**Invitation tokens are bearer credentials.** Anyone holding a live token can see the invitation, so the plain token is handled like a password:
+
+| Where | Rule |
+| --- | --- |
+| Database | Only the SHA-256 hash. Never the plain token, in any table or column (including `jobs`, `failed_jobs`, `sessions` payloads beyond the short-lived `invitation.token` login hand-off, which is removed as soon as it is used). |
+| Application logs | Never logged. Log entries identify an invitation by `id` only. Exceptions thrown around token handling must not include the token in their message or context. |
+| Error reporting | The `{token}` route parameter and the hidden registration field are added to Laravel's `dontFlash`/exception-context scrubbing so stack traces and request dumps never contain it; the same applies to any future error-reporting service (Sentry, Flare, etc.), configured to scrub `token` fields and `/invitations/*` paths. |
+| Web server / proxy access logs | Where we control them (production nginx/Apache, load balancer), configure log formats to strip or mask the path segment of `/invitations/{token}`. Documented in the deployment runbook (Step 9). Where not configurable (shared hosting), this is a known residual risk mitigated by single use, 7-day expiry and rotation. |
+| Analytics / third parties | The invitation and registration-with-invitation pages load **no** third-party scripts, fonts, pixels or analytics; with `no-referrer` the token is never sent in a `Referer` header. |
+| Livewire | The token is never put in a public Livewire property (which would round-trip in snapshots); acceptance uses a plain POST route or keeps the token server-side. |
+| Email | The token appears only in the invitation email link, which is its intended channel. |
+
+Preserved guarantees: SHA-256 at rest · single use · rotation on resend · 7-day expiry · `no-referrer`.
 
 ### 4.3 Creating an invitation (`InviteMember`)
 
-Inside `DB::transaction()`:
-1. Lock the workspace row (`lockForUpdate`) — the same mutex as all membership changes (§5.2).
-2. Re-check `canAssignRole($role)` for the inviter's **locked** membership; reject `owner`.
+Inside `DB::transaction()`, following the global lock order in §5.1:
+1. Lock the workspace row (`lockForUpdate`), then the inviter's membership row — the same mutex and order as every membership change.
+2. Re-check authorization **inside the lock**: `canAssignRole($role)` for the inviter's **locked** membership; reject `owner`.
 3. Normalise the email (`Str::lower(trim())`), validate `email:rfc` and max length.
 4. Reject if a user with that email is **already a member** ("already a member").
 5. Close any **expired** pending row for that email (`pending_email = NULL`).
@@ -156,24 +183,29 @@ Inside `DB::transaction()`:
 
 Rate limits: per inviter **20 invitations/hour**, per workspace **50/day**; resend at most **once per minute per invitation** (D-M3-5).
 
+**Resend (`ResendInvitation`) and revoke (`RevokeInvitation`)** use the same transaction shape: lock workspace row → lock the actor's membership row → lock the invitation row; re-check inside the lock that the actor may manage invitations of that role (Owner: any; Admin: Member-role only) and that the invitation is still `pending` (resend also allows an expired-but-open one, which it renews). Resend writes a new `token_hash`, `expires_at`, `last_sent_at`, `send_count`; revoke sets `revoked_at` and `pending_email = NULL`. Email for resend is sent after commit (§4.7).
+
 ### 4.4 Accepting — existing user
 
 1. `GET /invitations/{token}` (public route, `web` only). Shows workspace name, inviter name, role, and status. Invalid/expired/revoked/accepted tokens show a clear explanation page (no distinction that would help guess tokens beyond "this link is not valid or has expired").
 2. If not logged in → "Log in to accept" (stores the token in the session as `invitation.token`, redirects to login, then back). If logged in → "Accept invitation" button (POST, CSRF).
 3. **Email match rule (D-M3-3):** the logged-in user's email must equal the invitation email (case-insensitive). Otherwise: "This invitation was sent to j***@example.com. Log in with that account to accept." No membership is created.
 4. Email must be verified (`verified` middleware on the POST).
-5. `AcceptInvitation` (one transaction): lock workspace row → lock invitation row → require `pending` and workspace not trashed → if already a member, mark invitation accepted and no-op → create `WorkspaceMembership(role, joined_at)` → set `accepted_at/accepted_by`, `pending_email = NULL` → set the user's `current_workspace_id` to this workspace → `forgetMemberships()`.
+5. `AcceptInvitation` (one transaction, §5.1 lock order): lock workspace row → lock that workspace's membership rows → lock invitation row → require `pending` and workspace not trashed → if already a member, mark invitation accepted and no-op → create `WorkspaceMembership(role, joined_at)` → set `accepted_at/accepted_by`, `pending_email = NULL` → set the user's `current_workspace_id` to this workspace → `forgetMemberships()`.
 6. Redirect to the dashboard of the new workspace with a toast.
 
 ### 4.5 Accepting — new user
 
 1. `GET /invitations/{token}` → "Create an account to join *Acme*".
 2. Links to `/register?invitation={token}`. The registration page pre-fills and **locks** the email field to the invitation email (displayed, not editable) and keeps the token in a hidden field.
-3. `CreateNewUser` (existing, transactional) changes as follows when a **valid pending** token is present and the submitted email matches:
-   - create the user;
-   - **do not create the personal "{Name}'s Workspace"** (D-M3-6); instead run `AcceptInvitation` in the same transaction;
-   - **mark the email as verified** (D-M3-8): the user proved control of the address by opening the emailed link. If the submitted email does not match, the token is ignored and normal registration happens (personal workspace, verification email).
-4. If the token became invalid between page load and submit, registration proceeds normally and a flash explains the invitation is no longer valid.
+3. `CreateNewUser` (existing, transactional) changes as follows when a token is submitted:
+   - **Server-side validation, in this order, inside one `DB::transaction()`:** look up the invitation by token hash; lock the workspace row, then the invitation row (§5.1 lock order); require status `pending`, `expires_at > now()`, workspace not soft-deleted; normalise the submitted email (`Str::lower(trim())`) and require it to **equal** the invitation's stored (already normalised) email.
+   - If all checks pass: create the user, **do not create the personal "{Name}'s Workspace"** (D-M3-6), run `AcceptInvitation` (creates the `WorkspaceMembership`, marks the invitation accepted), and only then set `email_verified_at` (D-M3-8).
+   - **Email is verified only after every one of these has succeeded:** valid token, `pending` status, not expired, normalised email match, and successful membership creation. If any step fails, nothing is marked verified.
+   - **Atomic:** the user row, the membership, the invitation's `accepted_at` and `email_verified_at` are all written in that one transaction. Any failure rolls back everything — no user without membership, no membership without user, no half-accepted invitation.
+   - **Never trust the client:** the hidden token field and the read-only email field are conveniences only. They prove nothing. A tampered hidden field just fails the server-side lookup; an edited email just fails the match. Neither path can verify an email.
+4. If validation fails (token unknown, revoked, accepted, expired, or email mismatch): the token is ignored, the account is created through **normal** registration (personal workspace, `email_verified_at = NULL`, verification email sent), and a flash explains that the invitation could not be used. (Validation errors on the registration fields themselves still block as today.)
+5. The `Registered` event (and therefore any verification email) fires only after the transaction commits, as today.
 
 ### 4.6 Tenant-isolation design for invitations (needs approval, D-M3-9)
 
@@ -228,16 +260,35 @@ public function withLockedMemberships(array $workspaceIds, Closure $decide): mix
 public function assertOwnerRemains(Workspace $workspace, Collection $lockedRows, Closure $afterChange): void;
 ```
 
+**Global lock order (applies to every membership- or invitation-changing action):**
+
+1. `workspaces` rows — ascending `id`
+2. `workspace_user` rows of those workspaces — ascending `id`
+3. `workspace_invitations` rows — ascending `id`
+4. (`users` rows are never locked; user-level changes happen after the checks)
+
+An action may skip a level it doesn't need, but **never** locks a lower level before a higher one and never goes back up. Because every transaction acquires locks in the same global order, two transactions can't wait on each other in a cycle (no deadlock). Authorization and invariants are **always re-checked on the locked rows** inside the transaction; the pre-lock policy check is only for UI feedback.
+
 All membership writers go through it:
 
 | Action (proposed unless noted) | Rule enforced on locked data |
 | --- | --- |
 | `ChangeMemberRole(actor, membership, newRole)` | actor `canManageMember(target.role)` and `canAssignRole(newRole)`; actor ≠ target; demoting an Owner requires ≥1 other Owner. |
-| `RemoveMember(actor, membership)` | actor `canManageMember(target.role)`; actor ≠ target (use Leave); removing an Owner requires ≥1 other Owner. Unassigns the removed user's open leads/tasks in that workspace (D-M3-11). Clears their `current_workspace_id` if it pointed here. |
-| `LeaveWorkspace(user, workspace)` | Owner may leave only if ≥1 other Owner remains. Same clean-up as Remove. |
+| `RemoveMember(actor, membership)` | actor `canManageMember(target.role)`; actor ≠ target (use Leave); removing an Owner requires ≥1 other Owner. Clean-up per §5.1.1. Clears their `current_workspace_id` if it pointed here. |
+| `LeaveWorkspace(user, workspace)` | Owner may leave only if ≥1 other Owner remains. Same clean-up as Remove (§5.1.1). |
+| `ResendInvitation` / `RevokeInvitation` | Lock order levels 1 → 2 → 3; re-check the actor's locked role (§4.3). |
 | `TransferOwnership(owner, workspace, recipient, demoteSelfTo)` | §5.2. |
 | `AcceptInvitation` | Uses the same workspace lock (adds a member; can't break the invariant, but must not race with removal). |
-| `DeleteUserAccount` (**existing**) | Refactored to call `withLockedMemberships()`; behaviour and tests unchanged (D-M3-12). |
+| `DeleteUserAccount` (**existing**) | Refactored to call `withLockedMemberships()` (D-M3-12). **Behaviour preserved exactly:** it locks every workspace the user belongs to (ascending id) and all their membership rows, evaluates every workspace first, and is **all-or-nothing across multiple workspaces** — if any workspace is blocked, `OwnershipTransferRequired` lists all blocking workspaces and nothing changes. Existing tests stay unmodified and green. |
+
+#### 5.1.1 Clean-up when a member is removed or leaves
+
+Inside the same locked transaction as the membership deletion, and **only in the affected workspace** (all queries run inside `WorkspaceContext::runAs($workspace)`, so `WorkspaceScope` limits them to that workspace):
+- **Open leads** assigned to that user — leads whose stage is still open (`LeadStatus::isOpen()`, i.e. not Won/Lost) — get `assigned_to = NULL`.
+- **Open tasks** (`completed_at IS NULL`) assigned to that user get `assigned_to = NULL`.
+- **Unchanged:** Won/Lost leads (keep their historical assignee), completed tasks, all activity history and authorship (`created_by`, `activities.user_id`), and anything in the user's other workspaces.
+- If any step fails, the whole removal rolls back (membership, unassignments and `current_workspace_id` change together or not at all).
+- One activity entry per affected lead ("Unassigned: {name} left the workspace") is recorded so the change is visible on the timeline.
 
 `LastOwnerException` (existing) is thrown by `assertOwnerRemains`. `OwnershipTransferRequired` (existing) stays specific to account deletion. No changes to their signatures are needed.
 
@@ -250,7 +301,9 @@ One `DB::transaction()`:
 2. **Re-read under lock:** the actor's membership must exist and be `owner`; the recipient's membership must exist in **the same workspace**, must not be the actor, and the workspace must not be trashed. Anything else → `AuthorizationException` / validation error, nothing written.
 3. Promote recipient → `owner`.
 4. If the actor chose to step down, demote actor → `admin`. Because step 3 happened first in the same transaction, `assertOwnerRemains` always holds.
-5. Commit, then log `workspace.ownership_transferred` (workspace id, from, to, actor, request id) and send a notification email to both parties (sync, failure-tolerant like §4.7).
+5. Commit, then write the ownership audit event (§5.4) and send a notification email to both parties (sync, failure-tolerant like §4.7).
+
+Password confirmation (§3.2) happens before step 1.
 
 **Concurrency cases (all serialised by the workspace row lock):**
 - Two Owners transfer to different people simultaneously → both succeed in sequence; invariant holds.
@@ -260,9 +313,25 @@ One `DB::transaction()`:
 
 ### 5.3 UI and support command
 
-- **UI:** "Transfer ownership" on the Members screen (Owner only) → modal: choose an existing member, choose "make me an Admin" (default) or "keep me as Owner", **confirm with password** (`password.confirm` middleware is already used on Security settings; reuse it for this action).
+- **UI:** "Transfer ownership" on the Members screen (Owner only) → modal: choose an existing member, choose "make me an Admin" (default) or "keep me as Owner", **re-enter your password** (§3.2). Promoting a member to Owner from the role dropdown opens the same password-confirmation modal, so both ways of granting Owner behave identically.
 - **Command (closing M2 gap):** `php artisan workspace:transfer-ownership {slug} {email} --demote-current={email} --operator= --ticket=` exactly as specified in M2 §7.5, calling the same action.
 - The delete-account error message is updated to point to the transfer UI instead of "contact support".
+
+### 5.4 Ownership audit events
+
+Every change to who holds Owner (promotion to Owner, demotion of an Owner, transfer, removal or leaving of an Owner, and the CLI command) writes **one structured log entry after commit** on a dedicated `audit` log channel (D-M3-7: logs, not a table, in M3):
+
+| Field | Content |
+| --- | --- |
+| `event` | `workspace.owner_granted`, `workspace.owner_revoked`, or `workspace.ownership_transferred` |
+| `workspace_id` | int |
+| `previous_owner_id` | user id who held / gave up Owner (null for a pure promotion) |
+| `new_owner_id` | user id who gained Owner (null for a pure demotion/removal) |
+| `actor_id` | user id who performed it (CLI: null, plus `operator` and `ticket` from the command options) |
+| `occurred_at` | ISO-8601 UTC timestamp |
+| `request_id` | correlation id: the `X-Request-Id` header if present, otherwise a UUID generated per request (CLI: per command run), attached to all log entries of that request via `Log::withContext()` |
+
+**Never logged:** passwords, password-confirmation input, invitation tokens, session ids, or email contents. Tests assert both the presence of these fields and the absence of the password/token.
 
 ---
 
@@ -288,11 +357,18 @@ A sidebar dropdown shows the current workspace name, a "Workspace settings" link
 
 ### 6.4 Stale-tab protection (new, fixes §1.3)
 
-- A small trait `App\Livewire\Concerns\PinsWorkspace` for workspace-scoped Livewire page components:
-  - `mount()`: store `#[Locked] public int $pinnedWorkspaceId = $context->id()`.
-  - `boot()`/`hydrate()`: if `$context->id() !== $pinnedWorkspaceId`, stop the request with a 409-style response and a Flux toast "You switched workspace in another tab — reload this page", and **perform no action**.
+- **Requirement (kept):** workspace-scoped Livewire components **pin** the workspace they were rendered for, e.g. a trait `App\Livewire\Concerns\PinsWorkspace` storing `#[Locked] public int $pinnedWorkspaceId` at `mount()`.
+- **Mechanism: to be validated against Livewire 4's actual request lifecycle in Step 6, not fixed here.** Before choosing, the implementation step must confirm with tests and the Livewire 4 source:
+  - which hook runs **after** persistent middleware (`EnsureWorkspace`) has set the context but **before** any action method or property update is applied (candidates: `boot()`, `hydrate()`, a component hook/interceptor, or a check at the top of each action);
+  - how an interrupted request is surfaced to the browser (e.g. throwing an exception that Livewire renders, `abort()`, skipping the action and dispatching a Flux toast, or `$this->skipRender()` plus a message).
+  This plan does **not** mandate a specific HTTP status or "409 + toast" combination; use whatever Livewire 4 supports reliably.
+- **Acceptance criteria (mandatory, whatever the mechanism):**
+  1. No stale tab can write anything into another workspace (or into its own old one through the new context).
+  2. When the pinned workspace differs from the current workspace, **no action runs** — no property update side effects, no method call, no database write.
+  3. The user sees a clear message, e.g. "You switched to *B* in another tab. Reload this page to continue."
+  4. Reloading the page restores normal behaviour (it re-mounts and pins the current workspace).
 - Applied to: dashboard, leads index/form/show, pipeline, tasks index, task form, workspace settings, members.
-- Test: mount a component in workspace A, switch the user to B, call a mutating action → nothing is written in either workspace.
+- Tests: mount a component in workspace A, switch the user to B, call each mutating action → nothing written in A or B, message shown; a fresh mount in B works normally.
 
 ---
 
@@ -306,9 +382,9 @@ Each stage ends with a working, testable feature. Every step ends with `php arti
 - **Files:** `app/Support/WorkspaceOwnership.php`; `app/Actions/Workspaces/{ChangeMemberRole, RemoveMember, LeaveWorkspace, TransferOwnership}.php`; `app/Actions/Users/DeleteUserAccount.php` (refactor to the service, behaviour unchanged); `app/Policies/WorkspacePolicy.php` (new abilities); tests.
 - **Dependencies:** none.
 - **Database:** none.
-- **Tests:** every rule in §3/§5.1 (actor role × target role × outcome); last-Owner protection for demote/remove/leave; transfer with and without stepping down; recipient must be a member of the same workspace; cross-workspace membership ids rejected; `DeleteUserAccount` existing tests still pass untouched; removal unassigns leads/tasks only in that workspace; `current_workspace_id` cleared.
-- **Acceptance:** all actions enforce rules on locked data; no code outside these actions writes `workspace_user` (verified by grep now, arch test in Step 7).
-- **Risks / approvals:** D-M3-11 (unassign on removal), D-M3-12 (refactor of a working action), D-M3-13 (transfer default).
+- **Tests:** every rule in §3/§5.1 (actor role × target role × outcome); last-Owner protection for demote/remove/leave; transfer with and without stepping down; recipient must be a member of the same workspace; cross-workspace membership ids rejected; `DeleteUserAccount` existing tests still pass untouched (including all-or-nothing across multiple workspaces); removal clean-up per §5.1.1 (open leads and open tasks unassigned only in the affected workspace; Won/Lost leads, completed tasks and activity history unchanged; other workspaces untouched; rollback on failure); `current_workspace_id` cleared; granting Owner (promotion or transfer) fails without a correct current password (§3.2); audit events written with all §5.4 fields and without passwords.
+- **Acceptance:** all actions follow the §5.1 lock order and enforce rules on locked data; no code outside these actions writes `workspace_user` (verified by grep now, arch test in Step 7).
+- **Risks / decisions:** applies approved D-M3-11 (open-work unassignment, §5.1.1), D-M3-12 (refactor of a working action; existing tests must stay unmodified) and D-M3-13 (transfer default). Main risk: regressions in `DeleteUserAccount` — mitigated by keeping its tests untouched.
 
 ### Step 2 — Members screen (view, change role, remove, leave)
 
@@ -316,9 +392,9 @@ Each stage ends with a working, testable feature. Every step ends with `php arti
 - **Files:** `resources/views/pages/workspace/⚡members.blade.php`; `routes/web.php`; sidebar link ("Team"); tests.
 - **Dependencies:** Step 1.
 - **Database:** none.
-- **Tests:** visibility per role; Owner changes roles; Admin can remove Members but sees no controls for Owners/Admins; Member sees read-only list; last Owner cannot be demoted/removed and cannot leave (clear message); "Leave workspace" works and redirects to another workspace or onboarding; locked/forged membership ids from another workspace → 404; component action re-authorises every call.
+- **Tests:** visibility per role; the list renders only name, email, role and joined date and the Livewire snapshot contains no other user fields (§3.1); Owner changes roles, and promotion to Owner requires password re-entry (§3.2); Admin can remove Members but sees no controls for Owners/Admins; Member sees read-only list; last Owner cannot be demoted/removed and cannot leave (clear message); "Leave workspace" works and redirects to another workspace or onboarding; locked/forged membership ids from another workspace → 404; component action re-authorises every call.
 - **Acceptance:** all §3 member rows work in the browser; no cross-workspace effects.
-- **Risks:** D-M3-2 (members visible to all roles).
+- **Risks / decisions:** applies approved D-M3-2 with the §3.1 privacy limits.
 
 ### Step 3 — Ownership transfer UI + support command
 
@@ -326,7 +402,7 @@ Each stage ends with a working, testable feature. Every step ends with `php arti
 - **Files:** members page (transfer modal); `app/Console/Commands/TransferWorkspaceOwnership.php`; delete-account modal message; notification `OwnershipTransferredNotification`; tests.
 - **Dependencies:** Step 1, 2.
 - **Database:** none.
-- **Tests:** only Owners see/run it; password confirmation required; recipient must be a member; command success, not-a-member refusal, `--operator`/`--ticket` required, audit log written; delete-account now unblocks after transfer.
+- **Tests:** only Owners see/run it; password re-entry required and a wrong password writes nothing (§3.2); recipient must be a member of the same workspace; command success, not-a-member refusal, `--operator`/`--ticket` required; audit event contains every §5.4 field and no password; delete-account now unblocks after transfer.
 - **Acceptance:** an Owner can hand over a workspace and then delete their account.
 
 ### Step 4 — Invitations: create, list, resend, revoke
@@ -335,9 +411,9 @@ Each stage ends with a working, testable feature. Every step ends with `php arti
 - **Files:** migration `create_workspace_invitations_table`; `WorkspaceInvitation` model, factory, `InvitationStatus`; actions `InviteMember`, `ResendInvitation`, `RevokeInvitation`; notification; invite modal + pending list on members page; rate limiters; tests.
 - **Dependencies:** Step 2.
 - **Database:** §2.1 (additive).
-- **Tests:** role-based invite authorization (Admin→Member only, nobody→Owner); duplicate pending rejected (app check + unique index race); expired invitation can be re-invited; existing member rejected; token stored hashed (plain token not in DB); resend rotates token and old link fails; revoke; rate limits; email failure leaves a pending invitation and shows the resend/copy path; cross-workspace invitation ids → 404.
+- **Tests:** role-based invite authorization (Admin→Member only, nobody→Owner); duplicate pending rejected (app check + unique index race); expired invitation can be re-invited; existing member rejected; token stored hashed (plain token not in DB); plain token absent from log output and exception context (§4.2); resend rotates token and old link fails; resend/revoke re-check authorization inside the lock (an Admin whose role changed to Member mid-request is refused); revoke; rate limits; email failure leaves a pending invitation and shows the resend/copy path; cross-workspace invitation ids → 404.
 - **Acceptance:** an invitation email (log mailer locally) contains a working link; the pending list is accurate.
-- **Risks:** D-M3-4/5/9/10.
+- **Risks / decisions:** applies approved D-M3-4/5/9/10. Main risk: token leakage — mitigated by §4.2 controls and tests.
 
 ### Step 5 — Invitations: acceptance (existing and new users)
 
@@ -345,9 +421,9 @@ Each stage ends with a working, testable feature. Every step ends with `php arti
 - **Files:** `pages/invitations/⚡show.blade.php`; `AcceptInvitation`, `FindInvitationByToken`; `CreateNewUser`; `register.blade.php`; login redirect handling; routes; tests.
 - **Dependencies:** Step 4.
 - **Database:** none.
-- **Tests:** existing user accepts (logged in, matching email, verified) → member with the invited role and switched to that workspace; email mismatch rejected; unauthenticated → login → back → accept; new user registers through the link → no personal workspace, joined, email verified (if D-M3-8 approved); expired/revoked/accepted/unknown tokens → safe error, no membership; token reuse after acceptance fails; acceptance into a soft-deleted workspace fails; simultaneous double-accept creates one membership (SQLite logic test + MySQL test in Step 8).
+- **Tests:** existing user accepts (logged in, matching email, verified) → member with the invited role and switched to that workspace; email mismatch rejected; unauthenticated → login → back → accept; new user registers through the link → no personal workspace, joined, email verified; email verified **only** when token, status, expiry, normalised email match and membership creation all succeed; a forced failure during membership creation rolls back the user too (no partial records); tampered hidden token or edited email → normal registration, not verified; expired/revoked/accepted/unknown tokens → safe error, no membership; token reuse after acceptance fails; acceptance into a soft-deleted workspace fails; simultaneous double-accept creates one membership (SQLite logic test + MySQL test in Step 8).
 - **Acceptance:** two real browser accounts complete invite → accept → both see the same leads; a third account sees nothing.
-- **Risks:** D-M3-3/6/8.
+- **Risks / decisions:** applies approved D-M3-3/6/8 with the §4.5 qualifications. Main risk: touching the working registration flow — existing registration tests must stay green.
 
 ### Step 6 — Workspace switcher and stale-tab protection
 
@@ -355,8 +431,9 @@ Each stage ends with a working, testable feature. Every step ends with `php arti
 - **Files:** `resources/views/components/workspace-switcher.blade.php`; both sidebar/header layouts; `app/Livewire/Concerns/PinsWorkspace.php`; affected page components; tests.
 - **Dependencies:** Step 5 (makes multi-workspace users real).
 - **Database:** none.
-- **Tests:** lists exactly the user's live memberships with roles; switch to own → 302 dashboard; to foreign/trashed → 403, no change; removed member's next request falls back; stale-tab action blocked and writes nothing.
-- **Acceptance:** switcher works on desktop and mobile, including from settings pages.
+- **Tests:** lists exactly the user's live memberships with roles; switch to own → 302 dashboard; to foreign/trashed → 403, no change; removed member's next request falls back; stale-tab actions blocked per the four §6.4 criteria.
+- **Acceptance:** switcher works on desktop and mobile, including from settings pages; the §6.4 mechanism was chosen after verifying Livewire 4's lifecycle, and all four §6.4 acceptance criteria pass.
+- **Risks:** the right Livewire 4 hook must be confirmed first; if no hook can stop an action before it runs, fall back to an explicit guard call at the top of every mutating action plus an arch test that enforces it.
 
 ### Step 7 — Hardening: architecture tests, registration throttle, email failures
 
@@ -382,7 +459,7 @@ Each stage ends with a working, testable feature. Every step ends with `php arti
 - **Database:** test database only.
 - **Tests:** racing removals of two Owners; racing demotions; racing transfers; transfer vs. recipient account deletion; double invitation acceptance; multi-workspace lock-order (no deadlock). Each asserts "≥1 Owner" and exactly one success where required.
 - **Acceptance:** suite green locally against MySQL and in GitHub Actions on a real run.
-- **Risks:** D-M3-16 (CI job adds ~1–2 min per run).
+- **Risks / decisions:** applies approved D-M3-16 (CI job adds ~1–2 min per run). Flaky timing must be avoided by using lock-wait checks, not sleeps.
 
 ### Step 9 — Documentation and final checks
 
@@ -402,13 +479,18 @@ Pest functional tests (as in `tests/Feature/Crm`), `RefreshDatabase`, factories 
 | Area | Cases |
 | --- | --- |
 | Invitation authorization | Owner→Admin ✓, Owner→Member ✓, Admin→Member ✓, Admin→Admin ✗, anyone→Owner ✗, Member→anything ✗; Admin resend/revoke only Member-role invitations |
-| Token security | plain token absent from DB; lookup by hash; resend invalidates old token; accepted token can't be reused; token not in logs (assert log contents) |
+| Token security | plain token absent from DB; lookup by hash; resend invalidates old token; accepted token can't be reused; token absent from log output and exception context; invitation pages load no third-party assets and send `Referrer-Policy: no-referrer` |
+| Owner grants | promotion to Owner and transfer both require the correct current password; wrong password → nothing written; Admin/Member can never grant Owner |
+| Member-list privacy | rendered HTML and Livewire snapshot contain only name, email, role, joined date |
+| Audit | ownership events contain workspace, previous/new Owner, actor, timestamp, request id; never a password or token |
+| Lock order / in-lock authorization | resend/revoke/role change re-check the actor's locked role; an actor demoted between page load and submit is refused |
+| Registration atomicity | invitation registration: failure at any step leaves no user, membership or verified flag |
 | Expiry | expired → not acceptable; expired → re-invite allowed; boundary at `expires_at` (time travel) |
 | Duplicates | live pending duplicate rejected; already-member rejected; unique index catches a forced race |
 | Acceptance | existing user (match, mismatch, unverified, logged-out round trip); new user (no personal workspace, verified, wrong-email ignores token); revoked/accepted/unknown tokens |
 | Cross-workspace | invitation/membership ids from another workspace → 404 in every Livewire action; accepting never touches another workspace; removal unassigns only in its workspace |
 | Role escalation | Admin attempts promote-to-Admin/Owner via forged Livewire payload → 403, nothing written; Member attempts any management → 403 |
-| Member removal | per role matrix; self-removal via manage path blocked; leave works; removed user loses access on next request |
+| Member removal | per role matrix; self-removal via manage path blocked; leave works; removed user loses access on next request; only the member's open leads and open tasks in that workspace are unassigned; completed tasks, Won/Lost leads, activity history and other workspaces unchanged; transactional rollback |
 | Last Owner | demote/remove/leave/transfer paths all throw `LastOwnerException` or are rejected; account deletion still blocked/allowed per M2 §7.4 |
 | Concurrency | SQLite: logic tests of each decision table. MySQL (Step 8): separate-process races listed in Step 8 |
 | Switching | own ✓, foreign 403, trashed 403, stale tab blocked, redirect to dashboard |
@@ -427,9 +509,9 @@ SQLite ignores `lockForUpdate()`. The SQLite suite proves the **decision logic**
 
 ## 9. Security considerations
 
-1. **Token handling:** 48-char random tokens, SHA-256 at rest, single use under row lock, 7-day expiry, rotation on resend, never logged, `no-referrer` on the landing page, throttled landing/accept routes.
-2. **Email binding:** invitations bind to an email; acceptance requires the logged-in account's verified email to match. Prevents a forwarded link from being used by a different account.
-3. **No Owner invitations:** ownership is only ever granted to an existing member by an Owner (transfer/promotion), with password confirmation.
+1. **Token handling — tokens are bearer credentials:** 48-char random tokens, SHA-256 at rest, single use under row lock, 7-day expiry, rotation on resend, `no-referrer` on the landing page, throttled landing/accept routes, and never present in application logs, configurable web-server/proxy access logs, error reporting, analytics or third-party requests (§4.2).
+2. **Email binding:** invitations bind to an email; acceptance requires the logged-in account's verified email to match. Prevents a forwarded link from being used by a different account. For new users, email verification is granted only after full server-side validation and successful, atomic membership creation; hidden fields and client-side locking are never trusted (§4.5).
+3. **No Owner invitations:** ownership is only ever granted to an existing member by an Owner (promotion or transfer), and **both require password re-entry** (§3.2).
 4. **Role escalation:** all role/target checks repeated inside the locked transaction using the actor's **locked** membership; Livewire properties holding ids are `#[Locked]` and re-resolved through scoped queries every request.
 5. **Last-Owner invariant:** single service, ordered locks, MySQL-proven.
 6. **Tenant isolation:** invitations use `BelongsToWorkspace`; the single token-lookup bypass is allowlisted and arch-tested; membership lists come from the current workspace only.
@@ -437,7 +519,10 @@ SQLite ignores `lockForUpdate()`. The SQLite suite proves the **decision logic**
 8. **Abuse:** invite and resend rate limits; registration throttle; invitation email content contains no user-supplied HTML (workspace/inviter names escaped by the mail template).
 9. **Session safety:** after removal, the user's next request (including Livewire) falls back via `EnsureWorkspace`; stale tabs can't write into a different workspace (§6.4).
 10. **CSRF:** all state changes are POST/Livewire; no GET-based accept.
-11. **Data retention:** removing a member does not delete their authored activity history (authorship stays as historical record; `user_id` FKs are `nullOnDelete` only on account deletion).
+11. **Data retention:** removing a member does not delete their authored activity history (authorship stays as historical record; `user_id` FKs are `nullOnDelete` only on account deletion). Only their open leads and open tasks in that workspace are unassigned (§5.1.1).
+12. **Audit and secrets in logs:** ownership changes produce structured audit events (§5.4) with a request/correlation id; passwords, password-confirmation input and invitation tokens are never logged.
+13. **Consistent locking:** every membership/invitation change follows one global lock order and re-checks authorization on locked rows (§5.1); `DeleteUserAccount` keeps its all-or-nothing behaviour across workspaces.
+14. **Member-list privacy:** only name, email, role and joined date are exposed (§3.1).
 
 ---
 
@@ -470,24 +555,48 @@ Milestone 3 is complete only when all of these hold:
 
 ---
 
-## 12. Decisions requiring product-owner approval
+## 12. Product-owner decisions
 
-| # | Decision | Recommendation |
-| --- | --- | --- |
-| D-M3-1 | Can invitations grant **Owner**? | **No.** Owners are made only by promoting/transferring to an existing member. |
-| D-M3-2 | Who can **see** the member list? | **All members** (read-only for Members). Alternative: Owners/Admins only. |
-| D-M3-3 | Must the accepting account's email **match** the invited email? | **Yes, strictly.** |
-| D-M3-4 | Invitation **expiry** | **7 days**, renewed on resend. |
-| D-M3-5 | **Rate limits** | 20 invites/hour per inviter, 50/day per workspace, 1 resend/min per invitation. |
-| D-M3-6 | New users joining via invitation: create a **personal workspace** too? | **No.** They join only the inviting workspace. |
-| D-M3-7 | **Audit trail** for membership changes | Structured logs in M3; audit table later. |
-| D-M3-8 | Treat accepting an emailed invitation as **email verification** for new users | **Yes** (they proved control of the address). |
-| D-M3-9 | Allow the single **scope bypass** for token lookup (§4.6) | **Yes**, allowlisted + arch-tested. |
-| D-M3-10 | Invitation email **sync after commit** vs. queued (needs a worker) | **Sync after commit** with failure handling + resend/copy link. |
-| D-M3-11 | On removal/leave, **unassign** the user's leads and open tasks in that workspace | **Yes** (they can no longer see them; avoids orphaned assignments). |
-| D-M3-12 | Refactor working `DeleteUserAccount` onto the shared service | **Yes**, behaviour and existing tests unchanged. |
-| D-M3-13 | Ownership transfer default for the previous Owner | **Becomes Admin** (option to stay Owner). |
-| D-M3-14 | "Create another workspace" in the switcher | **Not in M3.** |
-| D-M3-15 | Registration throttle | **5 per IP per hour.** |
-| D-M3-16 | Add the `mysql-integration` CI job now | **Yes** (required to prove the invariant once multi-Owner workspaces exist). |
-| D-M3-17 | Should **Admins** be able to **remove** other Admins or **invite** Admins? | **No** (keeps the approved matrix unchanged). Listed only to confirm. |
+**All 17 decisions were approved on 2026-12-04**, with the qualifications from the review amendments (§13) applied where noted.
+
+| # | Decision | Approved outcome | Qualification (2026-12-04) |
+| --- | --- | --- | --- |
+| D-M3-1 | Can invitations grant **Owner**? | **No.** Owners are made only by promoting/transferring an existing member. | Promotion and transfer both require password re-entry (§3.2). |
+| D-M3-2 | Who can **see** the member list? | **All members** (read-only for Members). | Only name, email, role, joined date (§3.1). |
+| D-M3-3 | Must the accepting account's email **match** the invited email? | **Yes, strictly** (normalised). | |
+| D-M3-4 | Invitation **expiry** | **7 days**, renewed on resend. | Tokens are bearer credentials (§4.2). |
+| D-M3-5 | **Rate limits** | 20 invites/hour per inviter, 50/day per workspace, 1 resend/min per invitation. | |
+| D-M3-6 | New users joining via invitation: create a **personal workspace** too? | **No.** They join only the inviting workspace. | Only when the invitation validates; otherwise normal registration (§4.5). |
+| D-M3-7 | **Audit trail** for membership changes | Structured logs in M3; audit table later. | Ownership event fields defined in §5.4; no passwords/tokens. |
+| D-M3-8 | Treat accepting an emailed invitation as **email verification** for new users | **Yes.** | Only after server-side token/status/expiry/email validation and successful atomic membership creation; hidden fields never trusted (§4.5). |
+| D-M3-9 | Allow the single **scope bypass** for token lookup (§4.6) | **Yes**, allowlisted + arch-tested. | |
+| D-M3-10 | Invitation email **sync after commit** vs. queued | **Sync after commit** with failure handling + resend/copy link. | |
+| D-M3-11 | On removal/leave, **unassign** the user's work in that workspace | **Yes.** | Only **open** leads and **open** tasks in the affected workspace; completed tasks, Won/Lost leads and activity history unchanged; transactional (§5.1.1). |
+| D-M3-12 | Refactor working `DeleteUserAccount` onto the shared service | **Yes.** | All-or-nothing across multiple workspaces preserved; existing tests unchanged (§5.1). |
+| D-M3-13 | Ownership transfer default for the previous Owner | **Becomes Admin** (option to stay Owner). | |
+| D-M3-14 | "Create another workspace" in the switcher | **Not in M3.** | |
+| D-M3-15 | Registration throttle | **5 per IP per hour.** | |
+| D-M3-16 | Add the `mysql-integration` CI job now | **Yes.** | |
+| D-M3-17 | Should **Admins** be able to **remove** other Admins or **invite** Admins? | **No** (approved matrix unchanged). | Preserved permissions restated in §3. |
+
+**Still open:** none. Any change to the §3 permissions in later work requires a documented reason and new approval.
+
+---
+
+## 13. Revision log
+
+### Review amendments (2026-12-04)
+
+1. **Owner privilege confirmation:** promotion to Owner and ownership transfer both require current-password re-entry with one shared mechanism (§3.2; §3 matrix; §5.2; §5.3; Steps 1–3; §8; §9).
+2. **Invitation tokens as bearer credentials:** never in application logs, configurable web-server/proxy logs, error reporting, analytics or third-party requests; SHA-256, single use, rotation, 7-day expiry and `no-referrer` preserved (§4.2; §8; §9).
+3. **Email verification during invitation registration:** granted only after server-side validation and successful membership creation; account and membership created atomically; hidden fields and client-side locking never trusted (§4.5; Step 5; §8).
+4. **Stale-tab protection:** pinning kept; mechanism to be validated against Livewire 4's lifecycle; four acceptance criteria replace the fixed "409 + toast" design (§6.4; Step 6).
+5. **Consistent locking:** one global lock order (workspaces → memberships → invitations, each ascending id) for all membership and invitation changes, including resend and revoke; authorization re-checked inside the lock; `DeleteUserAccount` all-or-nothing preserved (§4.3; §4.4; §5.1; Steps 1, 4).
+6. **Member removal scope:** only open leads and open tasks in the affected workspace are unassigned, transactionally; completed tasks and history unchanged (§5.1.1; D-M3-11).
+7. **Member-list privacy:** only name, email, role, joined date (§3.1; Step 2).
+8. **Ownership audit events:** fields defined; passwords and tokens never logged (§5.4; §9).
+9. **Decisions:** D-M3-1 to D-M3-17 recorded as approved with qualifications; preserved permissions restated (§3; §12).
+
+### Initial version (2026-12-01)
+
+First draft of the Milestone 3 plan.

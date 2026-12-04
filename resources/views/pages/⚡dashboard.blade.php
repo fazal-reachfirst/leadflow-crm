@@ -11,9 +11,9 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Gate;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
-use Livewire\Component;
+use App\Livewire\WorkspaceComponent;
 
-new #[Title('Dashboard')] class extends Component {
+new #[Title('Dashboard')] class extends WorkspaceComponent {
     public function mount(): void
     {
         Gate::authorize('viewAny', Lead::class);

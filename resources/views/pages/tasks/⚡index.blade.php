@@ -7,9 +7,9 @@ use Livewire\Attributes\Computed;
 use Livewire\Attributes\On;
 use Livewire\Attributes\Title;
 use Livewire\Attributes\Url;
-use Livewire\Component;
+use App\Livewire\WorkspaceComponent;
 
-new #[Title('Tasks')] class extends Component {
+new #[Title('Tasks')] class extends WorkspaceComponent {
     #[Url(except: 'open')]
     public string $view = 'open';
 

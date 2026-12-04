@@ -4,7 +4,12 @@
             {{ __('Please verify your email address by clicking on the link we just emailed to you.') }}
         </flux:text>
 
-        @if (session('status') == 'verification-link-sent')
+        @if (session()->pull('verification_email_failed'))
+            <flux:callout variant="warning" icon="exclamation-triangle" data-test="verification-email-failed"
+                :heading="__('We couldn’t send the verification email just now.')">
+                <flux:callout.text>{{ __('Your account is saved. Please try “Resend verification email” in a moment.') }}</flux:callout.text>
+            </flux:callout>
+        @elseif (session('status') == 'verification-link-sent')
             <flux:text class="text-center font-medium !dark:text-green-400 !text-green-600">
                 {{ __('A new verification link has been sent to the email address you provided during registration.') }}
             </flux:text>

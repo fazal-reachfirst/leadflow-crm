@@ -25,7 +25,7 @@ new class extends Component {
             // Never leaves a workspace without an Owner (plan §7.4).
             $deleteUserAccount->handle(Auth::user(), beforeDelete: $logout(...));
         } catch (OwnershipTransferRequired $e) {
-            $this->addError('ownership', __('You are the last Owner of: :workspaces. Ownership must be transferred to another member before your account can be deleted. Please contact support and we\'ll arrange the transfer.', [
+            $this->addError('ownership', __('You are the last Owner of: :workspaces. Transfer ownership to another member first: open each workspace\'s Team page and choose "Transfer ownership". Then you can delete your account.', [
                 'workspaces' => implode(', ', $e->workspaceNames()),
             ]));
 

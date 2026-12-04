@@ -1,3 +1,11 @@
+@php
+    $pendingInvitation = request()->filled('invitation')
+        ? app(\App\Actions\Invitations\FindInvitationByToken::class)->find((string) request('invitation'))
+        : null;
+    if ($pendingInvitation && ($pendingInvitation->status() !== \App\Enums\InvitationStatus::Pending || ! $pendingInvitation->workspace)) {
+        $pendingInvitation = null;
+    }
+@endphp
 <x-layouts::auth :title="__('Register')">
     <div class="flex flex-col gap-6">
         <x-auth-header :title="__('Create an account')" :description="__('Enter your details below to create your account')" />
@@ -10,6 +18,14 @@
             {{-- The browser's timezone becomes the new workspace's timezone (validated server-side). --}}
             <input type="hidden" name="timezone" id="register-timezone" value="{{ old('timezone') }}">
             <script>try { document.getElementById('register-timezone').value = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}</script>
+            {{--
+                Registering through an invitation (§4.5). The hidden token and the
+                read-only email are conveniences only; the server re-validates both.
+            --}}
+            @if ($pendingInvitation)
+                <input type="hidden" name="invitation" value="{{ request('invitation') }}">
+                <flux:callout icon="user-plus" variant="secondary" :heading="__('You’re joining :workspace', ['workspace' => $pendingInvitation->workspace->name])" />
+            @endif
             <!-- Name -->
             <flux:input
                 name="name"
@@ -26,9 +42,10 @@
             <flux:input
                 name="email"
                 :label="__('Email address')"
-                :value="old('email')"
+                :value="$pendingInvitation?->email ?? old('email')"
                 type="email"
                 required
+                :readonly="(bool) $pendingInvitation"
                 autocomplete="email"
                 placeholder="email@example.com"
             />

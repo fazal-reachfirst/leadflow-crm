@@ -10,9 +10,9 @@ use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
-use Livewire\Component;
+use App\Livewire\WorkspaceComponent;
 
-new class extends Component {
+new class extends WorkspaceComponent {
     #[Locked]
     public int $leadId;
 

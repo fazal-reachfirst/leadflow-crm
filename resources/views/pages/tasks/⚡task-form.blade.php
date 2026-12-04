@@ -12,13 +12,13 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Locked;
-use Livewire\Component;
+use App\Livewire\WorkspaceComponent;
 
 /*
 | Create-task form, used in a modal on the lead page (fixed lead) and on the
 | tasks page (lead chosen from a list).
 */
-new class extends Component {
+new class extends WorkspaceComponent {
     #[Locked]
     public ?int $leadId = null;
 

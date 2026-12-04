@@ -8,9 +8,9 @@ use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
-use Livewire\Component;
+use App\Livewire\WorkspaceComponent;
 
-new #[Title('Pipeline')] class extends Component {
+new #[Title('Pipeline')] class extends WorkspaceComponent {
     public function mount(): void
     {
         Gate::authorize('viewAny', Lead::class);

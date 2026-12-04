@@ -1,6 +1,7 @@
 <?php
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Monolog\Handler\NullHandler;
 use Tests\TestCase;
 
 /*
@@ -16,6 +17,11 @@ use Tests\TestCase;
 
 pest()->extend(TestCase::class)
     ->use(RefreshDatabase::class)
+    ->beforeEach(function () {
+        // Keep ownership audit events out of the real storage/logs/audit log.
+        // Tests that assert on audit events point the channel at a temp file.
+        config(['logging.channels.audit' => ['driver' => 'monolog', 'handler' => NullHandler::class]]);
+    })
     ->in('Feature');
 
 /*

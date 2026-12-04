@@ -5,9 +5,9 @@ use Flux\Flux;
 use Illuminate\Support\Facades\Gate;
 use Livewire\Attributes\Computed;
 use Livewire\Attributes\Title;
-use Livewire\Component;
+use App\Livewire\WorkspaceComponent;
 
-new #[Title('Workspace settings')] class extends Component {
+new #[Title('Workspace settings')] class extends WorkspaceComponent {
     public string $name = '';
     public string $timezone = 'UTC';
     public string $country = '';

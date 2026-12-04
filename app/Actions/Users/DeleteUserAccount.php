@@ -7,6 +7,8 @@ use App\Exceptions\OwnershipTransferRequired;
 use App\Models\User;
 use App\Models\Workspace;
 use App\Models\WorkspaceMembership;
+use App\Support\OwnershipAudit;
+use App\Support\WorkspaceOwnership;
 use Closure;
 use Illuminate\Support\Facades\DB;
 
@@ -20,6 +22,11 @@ use Illuminate\Support\Facades\DB;
  */
 class DeleteUserAccount
 {
+    public function __construct(
+        private WorkspaceOwnership $ownership,
+        private OwnershipAudit $audit,
+    ) {}
+
     /**
      * $beforeDelete runs after every check has passed, just before the user row
      * is deleted (e.g. to log the user out: logging out after deletion would
@@ -31,21 +38,18 @@ class DeleteUserAccount
      */
     public function handle(User $user, ?Closure $beforeDelete = null): void
     {
-        DB::transaction(function () use ($user, $beforeDelete): void {
+        $userId = $user->id;
+
+        $ownedWorkspaceIds = DB::transaction(function () use ($user, $beforeDelete): array {
             $workspaceIds = WorkspaceMembership::query()
                 ->where('user_id', $user->id)
                 ->orderBy('workspace_id')
                 ->pluck('workspace_id')
                 ->all();
 
-            // Lock the workspaces first, then every membership in them, in id order.
-            Workspace::withTrashed()->whereKey($workspaceIds)->orderBy('id')->lockForUpdate()->get();
-            $memberships = WorkspaceMembership::query()
-                ->whereIn('workspace_id', $workspaceIds)
-                ->orderBy('workspace_id')->orderBy('id')
-                ->lockForUpdate()
-                ->get()
-                ->groupBy('workspace_id');
+            // Shared lock order: workspaces (ascending id), then their memberships
+            // (ascending id). Every workspace is evaluated before anything changes.
+            ['memberships' => $memberships] = $this->ownership->lock($workspaceIds);
 
             $blocked = [];
             $toSoftDelete = [];
@@ -74,6 +78,13 @@ class DeleteUserAccount
                 throw new OwnershipTransferRequired($workspaces);
             }
 
+            $ownedWorkspaceIds = [];
+            foreach ($workspaceIds as $workspaceId) {
+                if ($memberships->get($workspaceId, collect())->firstWhere('user_id', $user->id)?->role === WorkspaceRole::Owner) {
+                    $ownedWorkspaceIds[] = (int) $workspaceId;
+                }
+            }
+
             Workspace::whereKey($toSoftDelete)->get()->each->delete();
             WorkspaceMembership::query()->where('user_id', $user->id)->delete();
 
@@ -82,6 +93,12 @@ class DeleteUserAccount
             }
 
             $user->delete();
+
+            return $ownedWorkspaceIds;
         });
+
+        foreach ($ownedWorkspaceIds as $workspaceId) {
+            $this->audit->record(OwnershipAudit::REVOKED, $workspaceId, $userId, null, $userId, ['reason' => 'account_deleted']);
+        }
     }
 }

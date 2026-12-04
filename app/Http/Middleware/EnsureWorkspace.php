@@ -27,19 +27,11 @@ class EnsureWorkspace
 
         // workspaces() joins workspace_user and excludes soft-deleted workspaces,
         // so this means "member AND workspace exists".
-        $workspace = $user->current_workspace_id === null
-            ? null
-            : $user->workspaces()->whereKey($user->current_workspace_id)->first();
+        $workspace = $user->resolveWorkspace();
 
-        if ($workspace === null) {
-            $workspace = $user->workspaces()
-                ->orderBy('workspace_user.joined_at')
-                ->orderBy('workspace_user.id')
-                ->first();
-
-            if ($workspace !== null || $user->current_workspace_id !== null) {
-                $user->forceFill(['current_workspace_id' => $workspace?->id])->save();
-            }
+        // Persist the fallback (or clear a dead preference).
+        if ($workspace?->id !== $user->current_workspace_id) {
+            $user->forceFill(['current_workspace_id' => $workspace?->id])->save();
         }
 
         if ($workspace === null) {

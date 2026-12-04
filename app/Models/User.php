@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use Database\Factories\UserFactory;
+use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
@@ -13,10 +14,12 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Laravel\Fortify\Contracts\PasskeyUser;
 use Laravel\Fortify\PasskeyAuthenticatable;
 use Laravel\Fortify\TwoFactorAuthenticatable;
+use Throwable;
 
 /**
  * @property int $id
@@ -89,6 +92,44 @@ class User extends Authenticatable implements MustVerifyEmail, PasskeyUser
     public function currentWorkspace(): BelongsTo
     {
         return $this->belongsTo(Workspace::class, 'current_workspace_id');
+    }
+
+    /**
+     * Send the verification email without ever breaking sign-up (Step 7).
+     * The account is already saved when this runs; if the mail server fails,
+     * we log it (no secrets) and flash a flag so the verify page can offer
+     * "Resend" instead of showing an error page.
+     */
+    public function sendEmailVerificationNotification(): void
+    {
+        try {
+            $this->notify(new VerifyEmail);
+        } catch (Throwable $e) {
+            Log::warning('Verification email could not be sent.', ['user_id' => $this->id, 'error' => $e::class]);
+
+            if (app()->bound('session')) {
+                // Kept until the verify page shows it (it may be several redirects away).
+                session()->put('verification_email_failed', true);
+            }
+        }
+    }
+
+    /**
+     * The workspace this user should be working in: their saved preference if
+     * it is still a live membership, otherwise their oldest live membership.
+     * Read-only; EnsureWorkspace persists the fallback. Never trusts
+     * current_workspace_id on its own (plan §4.2).
+     */
+    public function resolveWorkspace(): ?Workspace
+    {
+        $preferred = $this->current_workspace_id === null
+            ? null
+            : $this->workspaces()->whereKey($this->current_workspace_id)->first();
+
+        return $preferred ?? $this->workspaces()
+            ->orderBy('workspace_user.joined_at')
+            ->orderBy('workspace_user.id')
+            ->first();
     }
 
     /**
